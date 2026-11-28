@@ -155,64 +155,109 @@ type AppContextType = AppState & {
 
 const AppContext = createContext<AppContextType | null>(null)
 
+function getUserStorageKey(userId?: string | null): string | null {
+  if (!userId) return null
+  return userId === 'demo-user-id' ? 'app-state-demo' : `app-state-${userId}`
+}
+
 // ───────── Provider ─────────
 export function AppProvider({ children, preview = false }: { children: ReactNode; preview?: boolean }) {
   const { user } = useAuth()
-  const [state, setState] = useState<AppState>(() =>
-    preview ? previewState : loadFromStorage('app-state', defaultState),
+  const userId = user?.id ?? null
+  const userFullName = user?.fullName ?? null
+
+  return (
+    <AppProviderInner
+      key={preview ? 'preview' : (userId ?? 'anon')}
+      userId={userId}
+      userFullName={userFullName}
+      preview={preview}
+    >
+      {children}
+    </AppProviderInner>
   )
+}
 
-  // Persist on every state change to local storage
+function AppProviderInner({
+  children,
+  userId,
+  userFullName,
+  preview,
+}: {
+  children: ReactNode
+  userId: string | null
+  userFullName: string | null
+  preview: boolean
+}) {
+  const [state, setState] = useState<AppState>(() => {
+    if (preview) return previewState
+    const key = getUserStorageKey(userId)
+    return key ? loadFromStorage(key, defaultState) : defaultState
+  })
+
+  // Persist changes only to the active authenticated user's isolated storage key
   useEffect(() => {
     if (preview) return
-    saveToStorage('app-state', state)
-  }, [state, preview])
+    const key = getUserStorageKey(userId)
+    if (key) {
+      saveToStorage(key, state)
+    }
+  }, [state, preview, userId])
 
-  // Sync with Supabase (Primary) or Express backend (Secondary)
+  // Fetch initial state for this mounted user session
   useEffect(() => {
-    if (preview) return
+    if (preview || !userId) return
     let cancelled = false
 
     async function syncData() {
       // 1. If Supabase is configured and a real authenticated user is signed in
-      if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
+      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return
         try {
           const [dbPets, dbFeedings, dbFoods, dbWater, dbWeight, dbTasks, dbHousehold] = await Promise.all([
-            supabaseDb.getPets(user.id),
-            supabaseDb.getFeedings(user.id),
-            supabaseDb.getFoods(user.id),
-            supabaseDb.getHydrationLogs(user.id),
-            supabaseDb.getWeightLogs(user.id),
-            supabaseDb.getCareTasks(user.id),
-            supabaseDb.getHouseholdMembers(user.id),
+            supabaseDb.getPets(userId),
+            supabaseDb.getFeedings(userId),
+            supabaseDb.getFoods(userId),
+            supabaseDb.getHydrationLogs(userId),
+            supabaseDb.getWeightLogs(userId),
+            supabaseDb.getCareTasks(userId),
+            supabaseDb.getHouseholdMembers(userId),
           ])
 
           if (cancelled) return
 
+          const ownerMember: HouseholdMember = {
+            id: 'owner',
+            name: userFullName || 'Me',
+            color: '#44632f',
+            isOwner: true,
+          }
+
           setState((prev) => ({
             ...prev,
-            pets: dbPets.length > 0 ? dbPets : prev.pets,
-            activePetId: prev.activePetId || dbPets[0]?.id || prev.pets[0]?.id || null,
-            feedingLog: dbFeedings.length > 0 ? dbFeedings : prev.feedingLog,
+            pets: dbPets,
+            activePetId:
+              dbPets.some((p) => p.id === prev.activePetId)
+                ? prev.activePetId
+                : dbPets[0]?.id ?? null,
+            feedingLog: dbFeedings,
             customFoods: dbFoods.filter((f) => f.isCustom),
-            waterLogs: dbWater.length > 0 ? dbWater : prev.waterLogs,
-            weightLogs: dbWeight.length > 0 ? dbWeight : prev.weightLogs,
-            tasks: dbTasks.length > 0 ? dbTasks : prev.tasks,
+            waterLogs: dbWater,
+            weightLogs: dbWeight,
+            tasks: dbTasks,
             household:
               dbHousehold.length > 0
-                ? [
-                    prev.household.find((h) => h.isOwner) || { id: 'owner', name: user?.fullName || 'Me', color: '#44632f', isOwner: true },
-                    ...dbHousehold.filter((h) => !h.isOwner),
-                  ]
-                : prev.household,
+                ? [ownerMember, ...dbHousehold.filter((h) => !h.isOwner)]
+                : [ownerMember],
           }))
           return
         } catch (err) {
-          console.warn('Supabase initial fetch fallback to local/express:', err)
+          console.warn('Supabase initial fetch fallback to user local cache:', err)
+          return
         }
       }
 
-      // 2. Fallback to Express backend if available
+      // 2. Fallback to Express backend only for offline/demo mode
       try {
         const [backendPets, backendHousehold, backendTasks, backendFeedings] = await Promise.all([
           api.getPets().catch(() => [] as Pet[]),
@@ -260,7 +305,7 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
     return () => {
       cancelled = true
     }
-  }, [user?.id, preview])
+  }, [userId, userFullName, preview])
 
   const activePet =
     state.pets.find((p) => p.id === state.activePetId) ?? state.pets[0] ?? null
@@ -290,8 +335,8 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       }))
 
       // Persist to Supabase if logged in
-      if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
-        supabaseDb.createPet(user.id, pet).then((created) => {
+      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+        supabaseDb.createPet(userId, pet).then((created) => {
           if (created) {
             // Replace temporary client ID with Supabase UUID
             setState((s) => ({
@@ -307,7 +352,7 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       api.createPet(data).catch(() => {})
       return pet
     },
-    [user?.id],
+    [userId],
   )
 
   const updatePet = useCallback((id: string, data: Partial<Pet>) => {
@@ -330,11 +375,11 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       }),
     }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
       supabaseDb.updatePet(id, data).catch(() => {})
     }
     api.updatePet(id, data).catch(() => {})
-  }, [user?.id])
+  }, [userId])
 
   const removePet = useCallback((id: string) => {
     setState((s) => ({
@@ -347,11 +392,11 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       tasks: s.tasks.filter((t) => t.petId !== id),
     }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
       supabaseDb.deletePet(id).catch(() => {})
     }
     api.deletePet(id).catch(() => {})
-  }, [user?.id])
+  }, [userId])
 
   const setActivePet = useCallback((id: string) => {
     setState((s) => ({ ...s, activePetId: id }))
@@ -392,8 +437,8 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
         feedingLog: [entry, ...s.feedingLog],
       }))
 
-      if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
-        supabaseDb.addFeeding(user.id, entry).then((saved) => {
+      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+        supabaseDb.addFeeding(userId, entry).then((saved) => {
           if (saved) {
             setState((s) => ({
               ...s,
@@ -405,7 +450,7 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
 
       api.logFeeding(entry).catch(() => {})
     },
-    [user?.id],
+    [userId],
   )
 
   const undoFeeding = useCallback((id: string) => {
@@ -416,11 +461,11 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       ),
     }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
       supabaseDb.deleteFeeding(id).catch(() => {})
     }
     api.undoFeeding(id).catch(() => {})
-  }, [user?.id])
+  }, [userId])
 
   const getTodayFeedings = useCallback(
     (petId: string) =>
@@ -444,8 +489,8 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       waterLogs: [entry, ...s.waterLogs],
     }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
-      supabaseDb.addHydrationLog(user.id, petId, amount).then((saved) => {
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+      supabaseDb.addHydrationLog(userId, petId, amount).then((saved) => {
         if (saved) {
           setState((s) => ({
             ...s,
@@ -456,7 +501,7 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
     }
 
     api.logWater(petId, amount).catch(() => {})
-  }, [user?.id])
+  }, [userId])
 
   const getTodayWater = useCallback(
     (petId: string) =>
@@ -497,8 +542,8 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
         weightLogs: [newLog, ...s.weightLogs],
       }))
 
-      if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
-        supabaseDb.addWeightLog(user.id, petId, weight, notes, logDate).then((saved) => {
+      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+        supabaseDb.addWeightLog(userId, petId, weight, notes, logDate).then((saved) => {
           if (saved) {
             setState((s) => ({
               ...s,
@@ -510,7 +555,7 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
 
       api.logWeight(petId, weight, notes, logDate).catch(() => {})
     },
-    [user?.id],
+    [userId],
   )
 
   const removeWeightLog = useCallback((id: string) => {
@@ -519,10 +564,10 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       weightLogs: s.weightLogs.filter((w) => w.id !== id),
     }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
       supabaseDb.removeWeightLog(id).catch(() => {})
     }
-  }, [user?.id])
+  }, [userId])
 
   const getWeightHistory = useCallback(
     (petId: string) =>
@@ -546,8 +591,8 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
         tasks: [task, ...s.tasks],
       }))
 
-      if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
-        supabaseDb.addCareTask(user.id, task).then((saved) => {
+      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+        supabaseDb.addCareTask(userId, task).then((saved) => {
           if (saved) {
             setState((s) => ({
               ...s,
@@ -559,7 +604,7 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
 
       api.createTask(task).catch(() => {})
     },
-    [user?.id],
+    [userId],
   )
 
   const updateTask = useCallback((id: string, updates: Partial<ScheduleTask>) => {
@@ -568,10 +613,10 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...updates } : t)),
     }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
-      supabaseDb.updateCareTask(id, updates as any).catch(() => {})
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+      supabaseDb.updateCareTask(id, updates).catch(() => {})
     }
-  }, [user?.id])
+  }, [userId])
 
   const completeTask = useCallback((id: string, completedBy?: string) => {
     setState((s) => ({
@@ -588,12 +633,12 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       ),
     }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
       supabaseDb.updateCareTask(id, { completed: true, completedBy: completedBy ?? 'Me' }).catch(() => {})
     }
 
     api.completeTask(id, completedBy).catch(() => {})
-  }, [user?.id])
+  }, [userId])
 
   const snoozeTask = useCallback((id: string, until: string) => {
     setState((s) => ({
@@ -603,20 +648,20 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       ),
     }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
       supabaseDb.updateCareTask(id, { snoozedUntil: until }).catch(() => {})
     }
-  }, [user?.id])
+  }, [userId])
 
   const removeTask = useCallback((id: string) => {
     setState((s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== id) }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
       supabaseDb.deleteCareTask(id).catch(() => {})
     }
 
     api.deleteTask(id).catch(() => {})
-  }, [user?.id])
+  }, [userId])
 
   const getPendingTasks = useCallback(
     (petId: string) =>
@@ -645,8 +690,8 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       household: [...s.household, tempMember],
     }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
-      supabaseDb.addHouseholdMember(user.id, name, memberColor, false).then((created) => {
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+      supabaseDb.addHouseholdMember(userId, name, memberColor, false).then((created) => {
         if (created) {
           setState((s) => ({
             ...s,
@@ -657,7 +702,7 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
     }
 
     api.addHouseholdMember(name).catch(() => {})
-  }, [state.household.length, user?.id])
+  }, [state.household.length, userId])
 
   const removeMember = useCallback((id: string) => {
     setState((s) => ({
@@ -665,11 +710,11 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
       household: s.household.filter((m) => m.id !== id || m.isOwner),
     }))
 
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
       supabaseDb.removeHouseholdMember(id).catch(() => {})
     }
     api.deleteHouseholdMember(id).catch(() => {})
-  }, [user?.id])
+  }, [userId])
 
   // ── Custom food actions ──
   const addCustomFood = useCallback(
@@ -686,8 +731,8 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
         customFoods: [...s.customFoods, customFoodItem],
       }))
 
-      if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
-        supabaseDb.addCustomFood(user.id, food).then((saved) => {
+      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+        supabaseDb.addCustomFood(userId, food).then((saved) => {
           if (saved) {
             setState((s) => ({
               ...s,
@@ -696,9 +741,9 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
           }
         }).catch(() => {})
       }
-      api.addCustomFood(customFoodItem as any).catch(() => {})
+      api.addCustomFood(customFoodItem as unknown as Record<string, unknown>).catch(() => {})
     },
-    [user?.id],
+    [userId],
   )
 
   const removeCustomFood = useCallback(
@@ -708,12 +753,12 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
         customFoods: s.customFoods.filter((f) => f.id !== id),
       }))
 
-      if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
+      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
         supabaseDb.deleteCustomFood(id).catch(() => {})
       }
       api.deleteCustomFood(id).catch(() => {})
     },
-    [user?.id],
+    [userId],
   )
 
   const getAllFoods = useCallback((): FoodItem[] => {
@@ -756,6 +801,7 @@ export function AppProvider({ children, preview = false }: { children: ReactNode
   )
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useApp() {
   const ctx = useContext(AppContext)
   if (!ctx) throw new Error('useApp must be used inside AppProvider')

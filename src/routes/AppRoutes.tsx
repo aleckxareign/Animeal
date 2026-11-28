@@ -14,7 +14,7 @@ import HouseholdPage from '../pages/HouseholdPage'
 import NotFoundPage from '../pages/NotFoundPage'
 
 export default function AppRoutes() {
-  const { isLoggedIn, loading } = useAuth()
+  const { isLoggedIn, isPasswordRecovery, loading } = useAuth()
 
   return (
     <Routes>
@@ -26,8 +26,6 @@ export default function AppRoutes() {
             <div className="min-h-screen flex items-center justify-center bg-background">
               <div className="size-10 rounded-full border-4 border-brand-sage/20 border-t-brand-sage animate-spin" />
             </div>
-          ) : isLoggedIn ? (
-            <Navigate to="/" replace />
           ) : (
             <LoginPage />
           )
@@ -48,6 +46,8 @@ export default function AppRoutes() {
               <div className="min-h-screen flex items-center justify-center bg-background">
                 <div className="size-10 rounded-full border-4 border-brand-sage/20 border-t-brand-sage animate-spin" />
               </div>
+            ) : isPasswordRecovery ? (
+              <Navigate to="/login" replace />
             ) : isLoggedIn ? (
               <HomePage />
             ) : (

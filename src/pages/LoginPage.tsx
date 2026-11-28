@@ -6,16 +6,11 @@ import { useTheme } from '../context/ThemeContext'
 import { generateNonce } from '../services/supabase-auth'
 import {
   Sparkles,
-  ArrowRight,
-  ShieldCheck,
   AlertCircle,
   CheckCircle2,
   Loader2,
   Eye,
   EyeOff,
-  Compass,
-  Utensils,
-  Heart,
   Lock,
   Mail,
   User as UserIcon,
@@ -24,7 +19,17 @@ import {
 } from 'lucide-react'
 
 export default function LoginPage() {
-  const { isLoggedIn, signIn, signUp, signInWithGoogle, signInWithGoogleIdToken } = useAuth()
+  const {
+    isLoggedIn,
+    isPasswordRecovery,
+    signIn,
+    signUp,
+    signInWithGoogle,
+    signInWithGoogleIdToken,
+    resetPassword,
+    completePasswordRecovery,
+    clearPasswordRecovery,
+  } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const location = useLocation()
   const from = (location.state as { from?: string } | null)?.from ?? '/'
@@ -39,9 +44,16 @@ export default function LoginPage() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
+
   const [forgotModalOpen, setForgotModalOpen] = useState(false)
   const [forgotEmail, setForgotEmail] = useState('')
-  const [forgotSent, setForgotSent] = useState(false)
+  const [forgotSending, setForgotSending] = useState(false)
+  const [forgotError, setForgotError] = useState<string | null>(null)
+
+  const [recoveryPassword, setRecoveryPassword] = useState('')
+  const [recoveryConfirm, setRecoveryConfirm] = useState('')
+  const [recoverySubmitting, setRecoverySubmitting] = useState(false)
+  const [recoveryError, setRecoveryError] = useState<string | null>(null)
 
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
   const googleButtonRef = useRef<HTMLDivElement>(null)
@@ -120,7 +132,7 @@ export default function LoginPage() {
     }
   }, [googleClientId, mode, theme, signInWithGoogleIdToken])
 
-  if (isLoggedIn) return <Navigate to={from} replace />
+  if (isLoggedIn && !isPasswordRecovery) return <Navigate to={from} replace />
 
   async function handleGoogleLogin() {
     setErrorMessage(null)
@@ -130,17 +142,7 @@ export default function LoginPage() {
     try {
       const { error } = await signInWithGoogle()
       if (error) {
-        const msg = error.message || 'Google sign-in error.'
-        if (
-          msg.toLowerCase().includes('provider is not enabled') ||
-          msg.toLowerCase().includes('unsupported provider')
-        ) {
-          setErrorMessage(
-            'Google Sign-In is not enabled yet in your Supabase project. To enable it: Go to Supabase Dashboard -> Authentication -> Providers -> Google, toggle it ON, and add your Google Client ID & Secret.'
-          )
-        } else {
-          setErrorMessage(msg)
-        }
+        setErrorMessage(error.message || 'Google sign-in error.')
         setIsSubmitting(false)
       }
       // On success, Supabase immediately redirects the browser to accounts.google.com
@@ -155,35 +157,38 @@ export default function LoginPage() {
     e.preventDefault()
     setErrorMessage(null)
     setSuccessMessage(null)
+
+    const trimmedEmail = email.trim()
+    const trimmedName = fullName.trim()
+
+    if (!trimmedEmail) {
+      setErrorMessage('Please enter your email address.')
+      return
+    }
+    if (password.length < 6) {
+      setErrorMessage('Password must be at least 6 characters long.')
+      return
+    }
+    if (mode === 'signup' && !trimmedName) {
+      setErrorMessage('Please enter your full name.')
+      return
+    }
+
     setIsSubmitting(true)
 
     try {
       if (mode === 'signin') {
-        const { error } = await signIn(email, password)
+        const { error } = await signIn(trimmedEmail, password, rememberMe)
         if (error) {
-          const msg = error.message || 'Invalid email or password.'
-          if (msg.toLowerCase().includes('email not confirmed')) {
-            setErrorMessage(
-              'Email is not confirmed yet. In Supabase Dashboard -> Auth -> Providers -> Email, turn OFF "Confirm email" to log in immediately without confirmation.'
-            )
-          } else {
-            setErrorMessage(msg)
-          }
+          setErrorMessage(error.message || 'Invalid email or password.')
         }
       } else {
-        const { error, needsEmailConfirmation } = await signUp(email, password, fullName)
+        const { error, needsEmailConfirmation } = await signUp(trimmedEmail, password, trimmedName)
         if (error) {
-          const msg = error.message || 'Failed to create account.'
-          if (msg.toLowerCase().includes('rate limit')) {
-            setErrorMessage(
-              'Supabase Email Rate Limit Exceeded. To fix immediately: In your Supabase Dashboard -> Authentication -> Providers -> Email, toggle OFF "Confirm email", then click Save. This removes the rate limit and lets you register instantly!'
-            )
-          } else {
-            setErrorMessage(msg)
-          }
+          setErrorMessage(error.message || 'Failed to create account.')
         } else if (needsEmailConfirmation) {
           setSuccessMessage(
-            'Account created! A confirmation email was sent. If you want instant sign-in without checking email, disable "Confirm email" in Supabase Auth settings.'
+            'Account created! Please check your email inbox to confirm your account before signing in.'
           )
         } else {
           setSuccessMessage('Account created and signed in successfully!')
@@ -197,15 +202,58 @@ export default function LoginPage() {
     }
   }
 
-  function handleForgotPassword(e: FormEvent) {
+  async function handleForgotPassword(e: FormEvent) {
     e.preventDefault()
-    if (!forgotEmail) return
-    setForgotSent(true)
-    setTimeout(() => {
-      setForgotSent(false)
-      setForgotModalOpen(false)
-      setSuccessMessage('If an account exists for that email, a password reset link has been dispatched.')
-    }, 1200)
+    const targetEmail = forgotEmail.trim()
+    if (!targetEmail) {
+      setForgotError('Please enter your account email address.')
+      return
+    }
+
+    setForgotSending(true)
+    setForgotError(null)
+
+    try {
+      const { error } = await resetPassword(targetEmail)
+      if (error) {
+        setForgotError(error.message || 'Failed to send password reset link.')
+      } else {
+        setForgotModalOpen(false)
+        setSuccessMessage(
+          `Password reset link sent to ${targetEmail}. Check your inbox (and spam folder) to set a new password.`
+        )
+      }
+    } catch (err: unknown) {
+      setForgotError(err instanceof Error ? err.message : 'Failed to send password reset link.')
+    } finally {
+      setForgotSending(false)
+    }
+  }
+
+  async function handleCompleteRecovery(e: FormEvent) {
+    e.preventDefault()
+    setRecoveryError(null)
+
+    if (recoveryPassword.length < 6) {
+      setRecoveryError('New password must be at least 6 characters long.')
+      return
+    }
+    if (recoveryPassword !== recoveryConfirm) {
+      setRecoveryError('Passwords do not match.')
+      return
+    }
+
+    setRecoverySubmitting(true)
+    try {
+      const { error } = await completePasswordRecovery(recoveryPassword)
+      if (error) {
+        setRecoveryError(error.message || 'Failed to update password.')
+      }
+    } catch (err: unknown) {
+      setRecoveryError(err instanceof Error ? err.message : 'Failed to update password.')
+    } finally {
+      setRecoverySubmitting(false)
+    }
   }
 
   return (
@@ -498,7 +546,11 @@ export default function LoginPage() {
 
                 <button
                   type="button"
-                  onClick={() => setForgotModalOpen(true)}
+                  onClick={() => {
+                    setForgotEmail((prev) => prev || email.trim())
+                    setForgotError(null)
+                    setForgotModalOpen(true)
+                  }}
                   className="font-bold text-foreground dark:text-emerald-400 hover:text-brand-accent transition-colors cursor-pointer"
                 >
                   Forgot password?
@@ -537,8 +589,14 @@ export default function LoginPage() {
           <div className="w-full max-w-sm rounded-3xl bg-card dark:bg-[#132525] p-6 shadow-2xl border border-border/60 dark:border-border transition-colors">
             <h3 className="font-display text-lg font-bold text-foreground dark:text-white">Reset Password</h3>
             <p className="mt-1 text-xs text-muted-foreground dark:text-muted-foreground">
-              Enter your account email to receive a password reset link.
+              Enter your account email to receive a password reset link (also works to set a password for a Google-linked account).
             </p>
+            {forgotError && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 p-2.5 text-xs text-rose-800 dark:text-rose-300">
+                <AlertCircle className="size-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
+                <div className="flex-1 leading-relaxed">{forgotError}</div>
+              </div>
+            )}
             <form onSubmit={handleForgotPassword} className="mt-4 space-y-3">
               <input
                 type="email"
@@ -551,17 +609,74 @@ export default function LoginPage() {
               <div className="flex gap-2 justify-end pt-2">
                 <button
                   type="button"
-                  onClick={() => setForgotModalOpen(false)}
+                  onClick={() => {
+                    setForgotModalOpen(false)
+                    setForgotError(null)
+                  }}
                   className="rounded-xl px-4 py-2 text-xs font-semibold text-muted-foreground dark:text-muted-foreground hover:bg-muted dark:hover:bg-[#1a3333] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={forgotSent}
+                  disabled={forgotSending}
                   className="rounded-xl bg-brand-sage px-4 py-2 text-xs font-bold text-white hover:bg-brand-sage/90 cursor-pointer disabled:opacity-50"
                 >
-                  {forgotSent ? 'Sending...' : 'Send link'}
+                  {forgotSending ? 'Sending...' : 'Send link'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Set New Password Modal (Opened from Supabase password recovery email link) */}
+      {isPasswordRecovery && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-card dark:bg-[#132525] p-6 shadow-2xl border border-border/60 dark:border-border transition-colors">
+            <h3 className="font-display text-lg font-bold text-foreground dark:text-white">Set New Password</h3>
+            <p className="mt-1 text-xs text-muted-foreground dark:text-muted-foreground">
+              Choose a new password (at least 6 characters) for your AniMeal account.
+            </p>
+            {recoveryError && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 p-2.5 text-xs text-rose-800 dark:text-rose-300">
+                <AlertCircle className="size-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
+                <div className="flex-1 leading-relaxed">{recoveryError}</div>
+              </div>
+            )}
+            <form onSubmit={handleCompleteRecovery} className="mt-4 space-y-3">
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder="New password (min 6 chars)"
+                value={recoveryPassword}
+                onChange={(e) => setRecoveryPassword(e.target.value)}
+                className="w-full rounded-xl border border-border dark:border-border bg-muted/60 dark:bg-[#0e1d1d] p-2.5 text-sm text-foreground dark:text-white placeholder:text-muted-foreground dark:placeholder:text-muted-foreground focus:border-brand-sage focus:outline-none focus:ring-2 focus:ring-brand-sage/20 transition-all"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder="Confirm new password"
+                value={recoveryConfirm}
+                onChange={(e) => setRecoveryConfirm(e.target.value)}
+                className="w-full rounded-xl border border-border dark:border-border bg-muted/60 dark:bg-[#0e1d1d] p-2.5 text-sm text-foreground dark:text-white placeholder:text-muted-foreground dark:placeholder:text-muted-foreground focus:border-brand-sage focus:outline-none focus:ring-2 focus:ring-brand-sage/20 transition-all"
+              />
+              <div className="flex gap-2 justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={clearPasswordRecovery}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-muted-foreground dark:text-muted-foreground hover:bg-muted dark:hover:bg-[#1a3333] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={recoverySubmitting}
+                  className="rounded-xl bg-[#0284c7] px-4 py-2 text-xs font-bold text-white hover:bg-[#0369a1] cursor-pointer disabled:opacity-50"
+                >
+                  {recoverySubmitting ? 'Updating...' : 'Save password'}
                 </button>
               </div>
             </form>

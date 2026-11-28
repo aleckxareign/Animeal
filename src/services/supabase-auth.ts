@@ -1,5 +1,5 @@
-import { supabase, isSupabaseConfigured } from '../lib/supabase'
-import type { User, Session, AuthError } from '@supabase/supabase-js'
+import { supabase, isSupabaseConfigured, setAuthPersistence } from '../lib/supabase'
+import type { User, Session, AuthError, AuthChangeEvent } from '@supabase/supabase-js'
 
 export type AuthResponse = {
   user: User | null
@@ -14,9 +14,86 @@ export type ProfileData = {
   avatarUrl?: string
 }
 
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase()
+}
+
+/**
+ * Maps raw Supabase Auth errors into clear, actionable user-facing messages.
+ */
+export function formatAuthError(
+  error: AuthError | Error | null,
+  action: 'signin' | 'signup' | 'google' | 'reset' | 'update_password'
+): Error | null {
+  if (!error) return null
+
+  const rawMsg = error.message || 'Authentication failed.'
+  const lower = rawMsg.toLowerCase()
+  const code = 'code' in error && typeof error.code === 'string' ? error.code.toLowerCase() : ''
+
+  if (code === 'captcha_failed' || lower.includes('captcha')) {
+    return new Error(
+      'Supabase Captcha protection blocked this request. Go to Supabase Dashboard -> Authentication -> Attack Protection, toggle OFF "Enable Captcha protection", click Save, and try again.'
+    )
+  }
+
+  if (lower.includes('invalid login credentials') || code === 'invalid_credentials') {
+    return new Error(
+      'Incorrect email or password. If you originally registered with Google, use "Sign in with Google" or click "Forgot password?" to set a password for your email.'
+    )
+  }
+
+  if (lower.includes('email not confirmed') || code === 'email_not_confirmed') {
+    return new Error(
+      'Email is not confirmed yet. Check your inbox for the confirmation link (or disable "Confirm email" in Supabase Dashboard -> Authentication -> Providers -> Email).'
+    )
+  }
+
+  if (
+    lower.includes('user already registered') ||
+    lower.includes('already been registered') ||
+    code === 'user_already_exists'
+  ) {
+    return new Error(
+      'An account with this email already exists. Try signing in with your password, clicking "Forgot password?", or using "Sign in with Google".'
+    )
+  }
+
+  if (lower.includes('rate limit') || code === 'over_email_send_rate_limit') {
+    return new Error(
+      'Supabase email rate limit reached. Wait a few minutes or disable "Confirm email" in Supabase Dashboard -> Authentication -> Providers -> Email.'
+    )
+  }
+
+  if (
+    lower.includes('password should be at least') ||
+    lower.includes('weak password') ||
+    code === 'weak_password'
+  ) {
+    return new Error('Password must be at least 6 characters long.')
+  }
+
+  if (
+    action === 'google' &&
+    (lower.includes('provider is not enabled') || lower.includes('unsupported provider'))
+  ) {
+    return new Error(
+      'Google Sign-In is not enabled yet in Supabase. Go to Supabase Dashboard -> Authentication -> Providers -> Google, toggle it ON, and save your Google Client ID & Secret.'
+    )
+  }
+
+  if (action === 'signup' && lower.includes('signups not allowed')) {
+    return new Error(
+      'New user signups are currently disabled in Supabase Dashboard -> Authentication -> Providers -> Email.'
+    )
+  }
+
+  return error instanceof Error ? error : new Error(rawMsg)
+}
+
 /**
  * Service for Supabase Authentication operations.
- * Handles user sign-up, sign-in, sign-out, session restoration,
+ * Handles user sign-up, sign-in, sign-out, password reset, session restoration,
  * and user profile synchronization.
  */
 export const supabaseAuth = {
@@ -32,28 +109,53 @@ export const supabaseAuth = {
       }
     }
 
+    const cleanEmail = normalizeEmail(email)
+    const cleanName = fullName?.trim() || cleanEmail.split('@')[0]
+    setAuthPersistence(true)
+
     const { data, error } = await supabase.auth.signUp({
-      email,
+      email: cleanEmail,
       password,
       options: {
+        emailRedirectTo: `${window.location.origin}/login`,
         data: {
-          full_name: fullName || email.split('@')[0],
-          avatar_url: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(email)}`,
+          full_name: cleanName,
+          avatar_url: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(cleanEmail)}`,
         },
       },
     })
 
+    if (error) {
+      return {
+        user: null,
+        session: null,
+        error: formatAuthError(error, 'signup'),
+      }
+    }
+
+    // Supabase returns a user with empty identities (and no error) when email confirmation is ON
+    // and the email is already registered (via password or Google OAuth).
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      return {
+        user: null,
+        session: null,
+        error: new Error(
+          'An account with this email already exists. Try signing in with your password, clicking "Forgot password?", or using "Sign in with Google".'
+        ),
+      }
+    }
+
     return {
       user: data.user,
       session: data.session,
-      error,
+      error: null,
     }
   },
 
   /**
    * Sign in an existing user with email and password
    */
-  async signIn(email: string, password: string): Promise<AuthResponse> {
+  async signIn(email: string, password: string, rememberMe = true): Promise<AuthResponse> {
     if (!isSupabaseConfigured) {
       return {
         user: null,
@@ -62,16 +164,51 @@ export const supabaseAuth = {
       }
     }
 
+    const cleanEmail = normalizeEmail(email)
+    setAuthPersistence(rememberMe)
+
     const { data, error } = await supabase.auth.signInWithPassword({
-      email,
+      email: cleanEmail,
       password,
     })
 
     return {
       user: data.user,
       session: data.session,
-      error,
+      error: formatAuthError(error, 'signin'),
     }
+  },
+
+  /**
+   * Send a password reset email via Supabase Auth
+   */
+  async resetPasswordForEmail(email: string): Promise<{ error: Error | null }> {
+    if (!isSupabaseConfigured) {
+      return {
+        error: new Error('Supabase is not configured yet. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env'),
+      }
+    }
+
+    const cleanEmail = normalizeEmail(email)
+    const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+      redirectTo: `${window.location.origin}/login?type=recovery`,
+    })
+
+    return { error: formatAuthError(error, 'reset') }
+  },
+
+  /**
+   * Update the currently authenticated (or recovery-session) user's password
+   */
+  async updatePassword(newPassword: string): Promise<{ error: Error | null }> {
+    if (!isSupabaseConfigured) {
+      return {
+        error: new Error('Supabase is not configured yet. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env'),
+      }
+    }
+
+    const { error } = await supabase.auth.updateUser({ password: newPassword })
+    return { error: formatAuthError(error, 'update_password') }
   },
 
   /**
@@ -87,6 +224,7 @@ export const supabaseAuth = {
       }
     }
 
+    setAuthPersistence(true)
     const redirectTo = `${window.location.origin}/`
 
     const { error } = await supabase.auth.signInWithOAuth({
@@ -100,7 +238,7 @@ export const supabaseAuth = {
       },
     })
 
-    return { error }
+    return { error: formatAuthError(error, 'google') }
   },
 
   /**
@@ -119,6 +257,7 @@ export const supabaseAuth = {
       }
     }
 
+    setAuthPersistence(true)
     const { data, error } = await supabase.auth.signInWithIdToken({
       provider: 'google',
       token: idToken,
@@ -128,7 +267,7 @@ export const supabaseAuth = {
     return {
       user: data.user,
       session: data.session,
-      error,
+      error: formatAuthError(error, 'google'),
     }
   },
 
@@ -163,15 +302,19 @@ export const supabaseAuth = {
   },
 
   /**
-   * Subscribe to Supabase auth state transitions (SIGNED_IN, SIGNED_OUT, TOKEN_REFRESHED)
+   * Subscribe to Supabase auth state transitions (SIGNED_IN, SIGNED_OUT, PASSWORD_RECOVERY, TOKEN_REFRESHED)
    */
-  onAuthStateChange(callback: (session: Session | null, user: User | null) => void) {
+  onAuthStateChange(
+    callback: (event: AuthChangeEvent, session: Session | null, user: User | null) => void
+  ) {
     if (!isSupabaseConfigured) {
       return { unsubscribe: () => {} }
     }
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      callback(session, session?.user ?? null)
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      callback(event, session, session?.user ?? null)
     })
 
     return {
@@ -224,4 +367,3 @@ export async function generateNonce(): Promise<{ rawNonce: string; hashedNonce: 
     return { rawNonce, hashedNonce: rawNonce }
   }
 }
-
