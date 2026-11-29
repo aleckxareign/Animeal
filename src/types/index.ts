@@ -242,6 +242,7 @@ export type ScanResult = {
   suitability?: 'safe' | 'caution' | 'unsafe' | 'unknown'
   suitabilityNote?: string
   ingredients?: string[]
+  rawNutritionText?: string
 }
 
 export type FoodVerdict = 'good' | 'okay' | 'review'

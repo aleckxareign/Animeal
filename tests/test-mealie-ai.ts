@@ -13,7 +13,7 @@
  */
 
 import 'dotenv/config'
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai'
+import { GoogleGenAI, MediaResolution, ThinkingLevel, Type } from '@google/genai'
 import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
@@ -166,15 +166,19 @@ function buildScanPrompt(pet?: PetProfile | null): string {
 Evaluate suitability specifically for this pet.`
     : `\nNo active pet profile. Evaluate general dog/cat safety. Note in suitabilityNote that registering a pet profile enables personalized life-stage and preference checks.`
 
-  return `You are an expert veterinary nutritionist AI. Analyze this image.
+  return `You are a precision veterinary nutrition OCR and label extraction AI. Read ONLY what is visibly printed in this exact image — NEVER guess or estimate values from brand memory.
 
-STEP 1 — CLASSIFY THE IMAGE:
-• If this image shows a pet food label, pet food packaging, or pet food product → isFoodItem: true, detectedCategory: "pet_food_label"
-• If this image shows whole food, human food, or a recognizable edible item → isFoodItem: true, detectedCategory: "whole_or_human_food"
-• If this image is NOT food at all (e.g., object, person, blank screen, landscape, non-food item) → isFoodItem: false, detectedCategory: "unrelated_image". Set all nutrition values to null, suitability to "unknown", brand to "N/A", product to "Not a food item", and suitabilityNote explaining this is not a food item.
+STEP 1 — STRICT NUTRITION LABEL GATE:
+Set hasReadableNutritionLabel: true (and hasGuaranteedAnalysis: true, labelRejectionReason: null) ONLY IF a Guaranteed Analysis, Analytical Constituents, Nutritional Information, or Nutrition Facts table with clearly legible numeric values is visibly readable in this exact image.
+Otherwise set hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, rawNutritionText: "", macro percentages null, caloriesPer100g: null, and set labelRejectionReason:
+• Front of bag/pouch/can without visible Guaranteed Analysis table -> isFoodItem: true, detectedCategory: "front_of_pack_no_label", labelRejectionReason: "front_of_pack", confidence: "medium", suitability: "unknown".
+• Blurry/glare nutrition table -> isFoodItem: true, detectedCategory: "pet_food_label", labelRejectionReason: "blurry_or_glare", confidence: "low", suitability: "unknown".
+• Cropped/cut-off nutrition table -> isFoodItem: true, detectedCategory: "pet_food_label", labelRejectionReason: "cropped_label", confidence: "low", suitability: "unknown".
+• Image is NOT food or pet food packaging -> isFoodItem: false, detectedCategory: "unrelated_image", labelRejectionReason: "not_food", brand: "N/A", product: "Not a food item", targetSpecies: "unknown", foodType: "dry", confidence: "low", suitability: "unknown".
 
-STEP 2 — If isFoodItem is true, extract nutrition data and evaluate suitability:
-• "suitability" ratings: "safe" | "caution" | "unsafe" | "unknown"
+STEP 2 — VERBATIM TRANSCRIPTION FIRST (ONLY IF hasReadableNutritionLabel IS TRUE):
+1. First copy exact printed lines of the Guaranteed Analysis / Analytical Constituents / Nutrition Facts table, Calorie/Energy statement, and Net Weight into rawNutritionText verbatim.
+2. Populate numeric fields strictly from rawNutritionText (As Fed column only; ignore Feeding Guide; convert kcal/kg ÷ 10, kJ/100g ÷ 4.184, g/kg ÷ 10, per-serving S g -> × 100/S; return null if unprinted, NEVER guess Moisture as 10 or 80).
 ${petCtx}
 
 Return ONLY valid JSON according to schema.`
@@ -186,15 +190,34 @@ const SCAN_RESPONSE_SCHEMA = {
     isFoodItem: { type: Type.BOOLEAN },
     detectedCategory: {
       type: Type.STRING,
-      enum: ['pet_food_label', 'whole_or_human_food', 'unrelated_image'],
+      enum: ['pet_food_label', 'front_of_pack_no_label', 'whole_or_human_food', 'unrelated_image'],
     },
+    hasGuaranteedAnalysis: { type: Type.BOOLEAN },
+    hasReadableNutritionLabel: { type: Type.BOOLEAN },
+    labelRejectionReason: {
+      type: Type.STRING,
+      enum: ['front_of_pack', 'blurry_or_glare', 'cropped_label', 'not_food'],
+      nullable: true,
+    },
+    rawNutritionText: { type: Type.STRING },
     brand: { type: Type.STRING },
     product: { type: Type.STRING },
+    targetSpecies: {
+      type: Type.STRING,
+      enum: ['dog', 'cat', 'both', 'unknown'],
+    },
+    foodType: {
+      type: Type.STRING,
+      enum: ['dry', 'wet', 'treat', 'raw', 'homemade'],
+    },
     caloriesPer100g: { type: Type.NUMBER, nullable: true },
     crudeProteinPct: { type: Type.NUMBER, nullable: true },
     crudeFatPct: { type: Type.NUMBER, nullable: true },
     crudeFiberPct: { type: Type.NUMBER, nullable: true },
     moisturePct: { type: Type.NUMBER, nullable: true },
+    packageWeight: { type: Type.NUMBER, nullable: true },
+    price: { type: Type.NUMBER, nullable: true },
+    confidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
     suitability: { type: Type.STRING, enum: ['safe', 'caution', 'unsafe', 'unknown'] },
     suitabilityNote: { type: Type.STRING },
     ingredients: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -202,13 +225,22 @@ const SCAN_RESPONSE_SCHEMA = {
   required: [
     'isFoodItem',
     'detectedCategory',
+    'hasGuaranteedAnalysis',
+    'hasReadableNutritionLabel',
+    'labelRejectionReason',
+    'rawNutritionText',
     'brand',
     'product',
+    'targetSpecies',
+    'foodType',
     'caloriesPer100g',
     'crudeProteinPct',
     'crudeFatPct',
     'crudeFiberPct',
     'moisturePct',
+    'packageWeight',
+    'price',
+    'confidence',
     'suitability',
     'suitabilityNote',
     'ingredients',
@@ -237,12 +269,13 @@ async function scanBase64(
           config: {
             responseMimeType: 'application/json',
             responseSchema: SCAN_RESPONSE_SCHEMA,
-            temperature: 0.2,
-            maxOutputTokens: 768,
+            temperature: 0,
+            maxOutputTokens: 1200,
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           },
         }),
-        10000,
+        12000,
         m,
       )
 

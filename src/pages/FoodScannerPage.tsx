@@ -23,7 +23,7 @@ import ScanningAnimation from '../components/food-scanner/ScanningAnimation'
 import ExtractedDataEditor from '../components/food-scanner/ExtractedDataEditor'
 import VerdictCard from '../components/food-scanner/VerdictCard'
 import AlternativeSuggestions from '../components/food-scanner/AlternativeSuggestions'
-import { pricePerCalorie } from '../utils/calories'
+import { pricePerCalorie, estimateCaloriesPer100g, getDefaultMoisturePct } from '../utils/calories'
 
 type ScannerMode = 'upload' | 'scanning' | 'results'
 
@@ -162,7 +162,17 @@ export default function FoodScannerPage() {
 
     const price = scannedData.price ?? 0
     const packageWeight = scannedData.packageWeight ?? 1000
-    const caloriesPer100g = scannedData.calories ?? scannedData.caloriesPer100g ?? 350
+    const caloriesPer100g =
+      scannedData.calories ??
+      scannedData.caloriesPer100g ??
+      estimateCaloriesPer100g({
+        protein: scannedData.protein ?? scannedData.crudeProteinPct,
+        fat: scannedData.fat ?? scannedData.crudeFatPct,
+        fiber: scannedData.fiber ?? scannedData.crudeFiberPct,
+        moisture: scannedData.moisture ?? scannedData.moisturePct,
+        category: scannedData.category,
+      }) ??
+      (scannedData.category === 'wet' ? 85 : 350)
 
     const calcPricePerCal = pricePerCalorie(price, packageWeight, caloriesPer100g) ?? undefined
 
@@ -176,7 +186,7 @@ export default function FoodScannerPage() {
       protein: scannedData.protein ?? scannedData.crudeProteinPct ?? 20,
       fat: scannedData.fat ?? scannedData.crudeFatPct ?? 10,
       fiber: scannedData.fiber ?? scannedData.crudeFiberPct ?? 4,
-      moisture: scannedData.moisture ?? scannedData.moisturePct ?? 10,
+      moisture: scannedData.moisture ?? scannedData.moisturePct ?? getDefaultMoisturePct(scannedData.category),
       servingSize: 100,
       servingUnit: 'g',
       price,
@@ -198,10 +208,22 @@ export default function FoodScannerPage() {
       handleSaveToLibrary()
     }
 
+    const caloriesPer100g =
+      scannedData.calories ??
+      scannedData.caloriesPer100g ??
+      estimateCaloriesPer100g({
+        protein: scannedData.protein ?? scannedData.crudeProteinPct,
+        fat: scannedData.fat ?? scannedData.crudeFatPct,
+        fiber: scannedData.fiber ?? scannedData.crudeFiberPct,
+        moisture: scannedData.moisture ?? scannedData.moisturePct,
+        category: scannedData.category,
+      }) ??
+      (scannedData.category === 'wet' ? 85 : 350)
+
     const prefillFood = {
       name: scannedData.productName || scannedData.product || 'Scanned Pet Food',
       brand: scannedData.brand,
-      caloriesPer100g: scannedData.calories ?? scannedData.caloriesPer100g ?? 350,
+      caloriesPer100g,
       protein: scannedData.protein ?? scannedData.crudeProteinPct ?? 20,
       fat: scannedData.fat ?? scannedData.crudeFatPct ?? 10,
       fiber: scannedData.fiber ?? scannedData.crudeFiberPct ?? 4,
@@ -450,11 +472,11 @@ export default function FoodScannerPage() {
                             Original Photo
                           </span>
                         </div>
-                        <div className="aspect-[16/10] w-full overflow-hidden bg-brand-dark/5">
+                        <div className="max-h-80 w-full overflow-hidden bg-brand-dark/5 flex items-center justify-center">
                           <img
                             src={previewUrl}
                             alt="Scanned Food Label"
-                            className="h-full w-full object-cover"
+                            className="max-h-80 w-full object-contain"
                           />
                         </div>
                       </div>

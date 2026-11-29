@@ -17,6 +17,7 @@ import { api } from '../../services/api'
 import { scanLabel } from '../../services/gemini'
 import { supabaseStorage } from '../../services/supabase-storage'
 import { useToast } from '../../context/ToastContext'
+import { sanitizeScannedNutrition } from '../../utils/calories'
 
 export type ScannedFoodData = ScanResult & {
   species: Species
@@ -130,21 +131,44 @@ export default function ScannerUpload({
   const handleCaptureSnapshot = () => {
     if (!videoRef.current || isCapturing) return
 
-    setIsCapturing(true)
     const video = videoRef.current
+    if (!video.videoWidth || !video.videoHeight) {
+      setUploadError('Camera feed is still initializing. Please try again.')
+      return
+    }
+
+    setIsCapturing(true)
 
     try {
+      const vw = video.videoWidth
+      const vh = video.videoHeight
+      // Match the visible aspect-4/3 object-cover viewfinder framing
+      const targetAspect = 4 / 3
+      const srcAspect = vw / vh
+      let sx = 0
+      let sy = 0
+      let sw = vw
+      let sh = vh
+      if (srcAspect > targetAspect) {
+        sw = Math.round(vh * targetAspect)
+        sx = Math.round((vw - sw) / 2)
+      } else if (srcAspect < targetAspect) {
+        sh = Math.round(vw / targetAspect)
+        sy = Math.round((vh - sh) / 2)
+      }
+
       const canvas = document.createElement('canvas')
-      canvas.width = video.videoWidth || 1280
-      canvas.height = video.videoHeight || 720
+      canvas.width = sw
+      canvas.height = sh
       const ctx = canvas.getContext('2d')
 
       if (!ctx) {
         throw new Error('Canvas context unavailable')
       }
 
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh)
 
+      // Export lossless PNG so processFile performs only one lossy JPEG encode
       canvas.toBlob(
         (blob) => {
           if (!blob) {
@@ -153,16 +177,15 @@ export default function ScannerUpload({
             return
           }
 
-          const file = new File([blob], `label-capture-${Date.now()}.jpg`, {
-            type: 'image/jpeg',
+          const file = new File([blob], `label-capture-${Date.now()}.png`, {
+            type: 'image/png',
           })
 
           handleCloseCamera()
           setIsCapturing(false)
           processFile(file)
         },
-        'image/jpeg',
-        0.92
+        'image/png',
       )
     } catch (err) {
       console.error('Snapshot capture error:', err)
@@ -171,11 +194,11 @@ export default function ScannerUpload({
     }
   }
 
-  // Helper to resize/compress images on an HTML <canvas> (1024px max dimension, JPEG quality 0.78 to keep small label text crisp)
+  // Resize/compress images on an HTML <canvas> (2048px max dimension, JPEG quality 0.92 so small label digits stay crisp)
   const compressImage = (
     file: File | Blob,
-    maxDimension = 1024,
-    quality = 0.78
+    maxDimension = 2048,
+    quality = 0.92
   ): Promise<{ base64: string; mimeType: string; dataUrl: string; blob: Blob }> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
@@ -204,6 +227,11 @@ export default function ScannerUpload({
             return
           }
 
+          // Fill transparent PNG/WebP backgrounds white before JPEG export so dark text stays legible
+          ctx.fillStyle = '#ffffff'
+          ctx.fillRect(0, 0, width, height)
+          ctx.imageSmoothingEnabled = true
+          ctx.imageSmoothingQuality = 'high'
           ctx.drawImage(img, 0, 0, width, height)
           const mimeType = 'image/jpeg'
           const dataUrl = canvas.toDataURL(mimeType, quality)
@@ -260,14 +288,14 @@ export default function ScannerUpload({
         category: 'dry',
         calories: null,
         caloriesPer100g: null,
-        protein: 0,
-        crudeProteinPct: 0,
-        fat: 0,
-        crudeFatPct: 0,
-        fiber: 0,
-        crudeFiberPct: 0,
-        moisture: 0,
-        moisturePct: 0,
+        protein: null,
+        crudeProteinPct: null,
+        fat: null,
+        crudeFatPct: null,
+        fiber: null,
+        crudeFiberPct: null,
+        moisture: null,
+        moisturePct: null,
         packageWeight: null,
         price: null,
         confidence: 'low',
@@ -295,6 +323,8 @@ export default function ScannerUpload({
 
     const validCategories: FoodCategory[] = ['dry', 'wet', 'treat', 'raw', 'homemade']
     const rawFoodType = scanRes.foodType as FoodCategory | undefined
+    const validatedFoodType =
+      rawFoodType && validCategories.includes(rawFoodType) ? rawFoodType : undefined
 
     const rawCalories =
       typeof scanRes.caloriesPer100g === 'number'
@@ -326,13 +356,25 @@ export default function ScannerUpload({
         : typeof scanRes.moisture === 'number'
           ? scanRes.moisture
           : null
+    const rawPackageWeight =
+      typeof scanRes.packageWeight === 'number' ? scanRes.packageWeight : null
+
+    const sanitized = sanitizeScannedNutrition({
+      caloriesPer100g: rawCalories,
+      protein: rawProtein,
+      fat: rawFat,
+      fiber: rawFiber,
+      moisture: rawMoisture,
+      packageWeight: rawPackageWeight,
+      foodType: validatedFoodType,
+    })
 
     const hasAnyNumericMacro =
-      (rawProtein !== null && rawProtein > 0) ||
-      (rawFat !== null && rawFat > 0) ||
-      (rawFiber !== null && rawFiber > 0) ||
-      (rawMoisture !== null && rawMoisture > 0) ||
-      (rawCalories !== null && rawCalories > 0)
+      (sanitized.protein !== null && sanitized.protein > 0) ||
+      (sanitized.fat !== null && sanitized.fat > 0) ||
+      (sanitized.fiber !== null && sanitized.fiber > 0) ||
+      (sanitized.moisture !== null && sanitized.moisture > 0) ||
+      (sanitized.caloriesPer100g !== null && sanitized.caloriesPer100g > 0)
 
     const modelSaysReadable =
       typeof scanRes.hasReadableNutritionLabel === 'boolean'
@@ -352,20 +394,14 @@ export default function ScannerUpload({
       : rawReason ??
         (detectedCat === 'front_of_pack_no_label' ? 'front_of_pack' : 'blurry_or_glare')
 
-    const calories = hasReadableNutritionLabel ? rawCalories : null
-    const protein = hasReadableNutritionLabel ? rawProtein : 0
-    const fat = hasReadableNutritionLabel ? rawFat : 0
-    const fiber = hasReadableNutritionLabel ? rawFiber : 0
-    const moisture = hasReadableNutritionLabel ? rawMoisture : 0
+    const calories = hasReadableNutritionLabel ? sanitized.caloriesPer100g : null
+    const protein = hasReadableNutritionLabel ? sanitized.protein : null
+    const fat = hasReadableNutritionLabel ? sanitized.fat : null
+    const fiber = hasReadableNutritionLabel ? sanitized.fiber : null
+    const moisture = hasReadableNutritionLabel ? sanitized.moisture : null
 
-    const resolvedCategory: FoodCategory =
-      rawFoodType && validCategories.includes(rawFoodType)
-        ? rawFoodType
-        : moisture !== null && moisture >= 60
-          ? 'wet'
-          : 'dry'
-
-    const packageWeight = typeof scanRes.packageWeight === 'number' ? scanRes.packageWeight : null
+    const resolvedCategory: FoodCategory = sanitized.category
+    const packageWeight = sanitized.packageWeight
     const price = typeof scanRes.price === 'number' ? scanRes.price : null
     const confidence =
       (scanRes.confidence as 'high' | 'medium' | 'low') ||
@@ -378,6 +414,10 @@ export default function ScannerUpload({
       hasReadableNutritionLabel && Array.isArray(scanRes.ingredients)
         ? (scanRes.ingredients as string[])
         : []
+    const rawNutritionText =
+      typeof scanRes.rawNutritionText === 'string' && scanRes.rawNutritionText.trim()
+        ? scanRes.rawNutritionText.trim()
+        : undefined
 
     const resolvedDetectedCategory: ScannedFoodData['detectedCategory'] =
       labelRejectionReason === 'front_of_pack' || detectedCat === 'front_of_pack_no_label'
@@ -410,6 +450,7 @@ export default function ScannerUpload({
       suitability,
       suitabilityNote,
       ingredients,
+      rawNutritionText,
       isFoodItem: true,
       detectedCategory: resolvedDetectedCategory,
       hasGuaranteedAnalysis: hasReadableNutritionLabel,
@@ -437,8 +478,8 @@ export default function ScannerUpload({
     let abortController: AbortController | null = null
 
     try {
-      // Compress/resize on canvas (1024px max dimension, JPEG quality 0.78) so small Guaranteed Analysis text stays crisp
-      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 1024, 0.78)
+      // Compress/resize on canvas (2048px max dimension, JPEG quality 0.92) so small Guaranteed Analysis digits stay crisp
+      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 2048, 0.92)
 
       abortController = new AbortController()
       const scanId = onScanBegin(dataUrl, abortController)

@@ -825,7 +825,7 @@ function getGeminiClient() {
 const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
 const VISION_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
 const CHAT_MODEL_TIMEOUT_MS = 3500
-const VISION_MODEL_TIMEOUT_MS = 6000
+const VISION_MODEL_TIMEOUT_MS = 12000
 
 function withTimeout(promise, ms, label = 'Gemini request') {
   let timer
@@ -852,6 +852,11 @@ const SCAN_RESPONSE_SCHEMA = {
       enum: ['front_of_pack', 'blurry_or_glare', 'cropped_label', 'not_food'],
       nullable: true,
     },
+    rawNutritionText: {
+      type: Type.STRING,
+      description:
+        'Verbatim transcription of the visible Guaranteed Analysis / Analytical Constituents / Nutrition Facts lines, Calorie/Energy statement, and Net Weight as printed, or empty string if none.',
+    },
     brand: { type: Type.STRING },
     product: { type: Type.STRING },
     targetSpecies: {
@@ -862,12 +867,36 @@ const SCAN_RESPONSE_SCHEMA = {
       type: Type.STRING,
       enum: ['dry', 'wet', 'treat', 'raw', 'homemade'],
     },
-    caloriesPer100g: { type: Type.NUMBER, nullable: true },
-    crudeProteinPct: { type: Type.NUMBER, nullable: true },
-    crudeFatPct: { type: Type.NUMBER, nullable: true },
-    crudeFiberPct: { type: Type.NUMBER, nullable: true },
-    moisturePct: { type: Type.NUMBER, nullable: true },
-    packageWeight: { type: Type.NUMBER, nullable: true },
+    caloriesPer100g: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Metabolizable energy in kcal per 100g (divide kcal/kg by 10), or null if not printed.',
+    },
+    crudeProteinPct: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Crude protein percentage as fed (0-100), or null if not printed.',
+    },
+    crudeFatPct: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Crude fat percentage as fed (0-100), or null if not printed.',
+    },
+    crudeFiberPct: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Crude fiber percentage as fed (0-100), or null if not printed.',
+    },
+    moisturePct: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Moisture percentage as fed (0-100), or null if not printed. NEVER guess or default to 10 or 80.',
+    },
+    packageWeight: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Total net package weight in grams, or null if not printed.',
+    },
     price: { type: Type.NUMBER, nullable: true },
     confidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
     suitability: { type: Type.STRING, enum: ['safe', 'caution', 'unsafe', 'unknown'] },
@@ -880,6 +909,7 @@ const SCAN_RESPONSE_SCHEMA = {
     'hasGuaranteedAnalysis',
     'hasReadableNutritionLabel',
     'labelRejectionReason',
+    'rawNutritionText',
     'brand',
     'product',
     'targetSpecies',
@@ -1102,57 +1132,61 @@ ${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `- Dietary preferen
 Evaluate suitability specifically for this pet — considering species toxicity, life-stage suitability, and their dietary preferences/avoided foods.`
     : '\nNo active pet profile is provided. Evaluate general dog/cat safety. Note in suitabilityNote that registering a pet profile enables personalized life-stage and preference checks.'
 
-  const prompt = `You are an expert veterinary nutritionist AI. Analyze this image strictly.
+  const prompt = `You are a precision veterinary nutrition OCR and label extraction AI. Read ONLY what is visibly printed in this exact image — NEVER guess or estimate values from brand memory.
 
 STEP 1 — STRICT NUTRITION LABEL GATE:
-Set hasReadableNutritionLabel: true (and hasGuaranteedAnalysis: true, labelRejectionReason: null) ONLY IF a Guaranteed Analysis / Nutrition Facts table with clearly legible numeric values (Crude Protein, Crude Fat, Crude Fiber, or Moisture/Calories) is visibly readable in this exact image.
+Set hasReadableNutritionLabel: true (and hasGuaranteedAnalysis: true, labelRejectionReason: null) ONLY IF a Guaranteed Analysis, Analytical Constituents, Nutritional Information, or Nutrition Facts table with clearly legible numeric values is visibly readable in this exact image.
 
-Otherwise set hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, leave ALL macro percentages as 0 (crudeProteinPct: 0, crudeFatPct: 0, crudeFiberPct: 0, moisturePct: 0) and caloriesPer100g: null — NEVER guess, estimate from memory, or fabricate macro percentages! Pick the exact labelRejectionReason:
+Otherwise set hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, rawNutritionText: "", leave ALL macro percentages as null (crudeProteinPct: null, crudeFatPct: null, crudeFiberPct: null, moisturePct: null) and caloriesPer100g: null — NEVER guess, estimate from memory, or fabricate macro percentages! Pick the exact labelRejectionReason:
 • Front of bag/pouch/can without visible Guaranteed Analysis table:
   - isFoodItem: true, detectedCategory: "front_of_pack_no_label"
-  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "front_of_pack"
-  - Extract ONLY brand, product, targetSpecies, foodType, and packageWeight (or null). Leave macros 0, caloriesPer100g null, ingredients [], suitability "unknown", confidence "medium".
+  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "front_of_pack", rawNutritionText: ""
+  - Extract ONLY brand, product, targetSpecies, foodType, and packageWeight (or null). Leave macros null, caloriesPer100g null, ingredients [], suitability "unknown", confidence "medium".
 • Nutrition table is present/partially visible, but text/numbers are too blurry, out-of-focus, dark, or obscured by glare to read reliably:
   - isFoodItem: true, detectedCategory: "pet_food_label"
-  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "blurry_or_glare"
-  - Extract brand/product if legible, leave macros 0, caloriesPer100g null, suitability "unknown", confidence "low".
+  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "blurry_or_glare", rawNutritionText: ""
+  - Extract brand/product if legible, leave macros null, caloriesPer100g null, suitability "unknown", confidence "low".
 • Nutrition table is cut off / cropped so numeric percentages cannot be reliably read:
   - isFoodItem: true, detectedCategory: "pet_food_label"
-  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "cropped_label"
-  - Extract brand/product if legible, leave macros 0, caloriesPer100g null, suitability "unknown", confidence "low".
+  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "cropped_label", rawNutritionText: ""
+  - Extract brand/product if legible, leave macros null, caloriesPer100g null, suitability "unknown", confidence "low".
 • Image is NOT food or pet food packaging (person, object, blank screen, landscape, etc.):
   - isFoodItem: false, detectedCategory: "unrelated_image"
-  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "not_food"
+  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "not_food", rawNutritionText: ""
   - brand: "N/A", product: "Not a food item", targetSpecies: "unknown", foodType: "dry"
-  - caloriesPer100g: null, crudeProteinPct: 0, crudeFatPct: 0, crudeFiberPct: 0, moisturePct: 0, packageWeight: null, price: null
+  - caloriesPer100g: null, crudeProteinPct: null, crudeFatPct: null, crudeFiberPct: null, moisturePct: null, packageWeight: null, price: null
   - confidence: "low", suitability: "unknown", ingredients: []
   - suitabilityNote: "Hindi ito pagkain ng alaga o food product. Mangyaring mag-upload ng malinaw na litrato ng pet food nutrition label."
 
-STEP 2 — ONLY IF hasReadableNutritionLabel IS TRUE:
-Extract the exact printed nutritional values from the visible Guaranteed Analysis / Nutrition Facts table (use null only for fields not printed):
-- detectedCategory: "pet_food_label"
-- hasReadableNutritionLabel: true, hasGuaranteedAnalysis: true, labelRejectionReason: null
-- brand: string
-- product: string
-- targetSpecies: "dog" | "cat" | "both" | "unknown"
-- foodType: "dry" | "wet" | "treat" | "raw" | "homemade"
-- caloriesPer100g: number in kcal or null
-- crudeProteinPct: crude protein percentage as number or null
-- crudeFatPct: crude fat percentage as number or null
-- crudeFiberPct: crude fiber percentage as number or null
-- moisturePct: moisture percentage as number or null
-- packageWeight: weight in grams as number or null
-- price: price in PHP or null
-- confidence: "high" | "medium" | "low"
-- suitability: "safe" | "caution" | "unsafe" | "unknown"
-- suitabilityNote: one sentence advice in Taglish
-- ingredients: array of string ingredient names (max 10)
-
-Suitability rating guidelines:
-- "safe": balanced, no toxic ingredients, matches pet profile
-- "caution": contains fillers, by-products, artificial additives, slight life-stage mismatch, or avoided foods
-- "unsafe": contains known toxic substances (chocolate, xylitol, grapes, onions, garlic, lilies, raw fish/dairy for cats) or severe mismatch
-- "unknown": cannot determine from image
+STEP 2 — VERBATIM TRANSCRIPTION FIRST (ONLY IF hasReadableNutritionLabel IS TRUE):
+1. First copy the exact printed lines of the Guaranteed Analysis / Analytical Constituents / Nutritional Information / Nutrition Facts table, Calorie/Energy statement, and Net Weight into rawNutritionText verbatim (keep exact digits, decimals, and units).
+   - Look carefully for Moisture under all label variants (Moisture, Water, Humidity, Humedad, Kelembaban, Umidità, Feuchtigkeit, Teneur en eau) — often printed on the bottom row of the table. If Moisture is NOT printed on the label, return moisturePct: null — NEVER guess or default to 10 or 80.
+2. Populate numeric fields STRICTLY from rawNutritionText using these exact rules:
+   - Always use the AS FED column if both "As Fed" and "Dry Matter" columns appear. Never read values from a Feeding Guide table.
+   - Never confuse Crude Ash / Inorganic Matter with Crude Fiber, or Calcium / Phosphorus / Omega with Fat or Fiber.
+   - Macros (crudeProteinPct, crudeFatPct, crudeFiberPct, moisturePct):
+     • If printed as % or g/100g -> use the exact number (e.g. "14.2%" or "14.2 g per 100g" -> 14.2).
+     • If printed as g/kg -> divide by 10 (e.g. "270 g/kg" -> 27.0).
+     • If printed per serving of S grams -> (grams / S) × 100 (e.g. "9.6 g per 40g serving" -> 24.0).
+     • If a macro is NOT printed on the label -> return null (NEVER 0 unless 0% is literally printed).
+   - caloriesPer100g (kcal per 100g):
+     • If printed as kcal/kg -> divide by 10 (e.g. "3,840 kcal/kg" -> 384).
+     • If printed as kcal/100g -> use the exact number.
+     • If printed as kJ/100g (and no kcal given) -> divide by 4.184 and round to 1 decimal (e.g. "1,480 kJ/100g" -> 353.7).
+     • If printed as kcal per pouch/can/serving of S grams -> (kcal / S) × 100 (e.g. "68 kcal / 80g pouch" -> 85).
+     • If printed ONLY as kcal/cup without grams per cup, or not printed -> return null.
+   - packageWeight (grams): convert kg × 1000, lb × 453.6, oz × 28.35, or keep g as-is; null if not printed.
+   - foodType: "wet" for cans, pouches, trays, gravy, jelly, broth, pâté, loaf, chunks, stew, soup, mousse, or moisturePct >= 60; "raw" for fresh/frozen raw; "homemade" for cooked/whole food; "treat" for snacks/chews/biscuits/puree sticks; "dry" for kibble/pellets.
+   - targetSpecies: "dog" | "cat" | "both" | "unknown".
+   - price: price in PHP if printed, else null.
+   - confidence: "high" | "medium" | "low".
+   - suitability:
+     • "safe": balanced, no toxic ingredients, matches pet profile
+     • "caution": contains fillers, by-products, artificial additives, slight life-stage mismatch, or avoided foods
+     • "unsafe": contains known toxic substances (chocolate, xylitol, grapes, onions, garlic, lilies, raw fish/dairy for cats) or severe mismatch
+     • "unknown": cannot determine from image
+   - suitabilityNote: one concise sentence advice in Taglish.
+   - ingredients: array of string ingredient names (first 10 max).
 
 ${petCtx}
 
@@ -1164,13 +1198,13 @@ Return ONLY a valid JSON object (no markdown, no backticks, no code fence).`
       {
         role: 'user',
         parts: [
-          { text: prompt },
           {
             inlineData: {
               data: cleanBase64,
               mimeType,
             },
           },
+          { text: prompt },
         ],
       },
     ]
@@ -1178,8 +1212,8 @@ Return ONLY a valid JSON object (no markdown, no backticks, no code fence).`
     const config = {
       responseMimeType: 'application/json',
       responseSchema: SCAN_RESPONSE_SCHEMA,
-      temperature: 0.4,
-      maxOutputTokens: 500,
+      temperature: 0,
+      maxOutputTokens: 1200,
       mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
       thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     }
@@ -1197,10 +1231,15 @@ Return ONLY a valid JSON object (no markdown, no backticks, no code fence).`
           model
         )
 
+        const finishReason = response.candidates?.[0]?.finishReason
+        if (finishReason === 'MAX_TOKENS') {
+          console.warn(`[scan] ${model} truncated at MAX_TOKENS`)
+        }
         const text = response.text || '{}'
         const parsed = JSON.parse(text)
         return res.json(parsed)
       } catch (modelErr) {
+        console.warn(`[scan] ${model} failed:`, modelErr instanceof Error ? modelErr.message : modelErr)
         lastErr = modelErr
         continue
       }
