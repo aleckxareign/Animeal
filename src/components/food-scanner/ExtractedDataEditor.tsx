@@ -73,6 +73,8 @@ export default function ExtractedDataEditor({
       packageWeight: formData.packageWeight ? Number(formData.packageWeight) : null,
       price: formData.price !== null ? Number(formData.price) : null,
       hasGuaranteedAnalysis: enteredMacros ? true : formData.hasGuaranteedAnalysis,
+      hasReadableNutritionLabel: enteredMacros ? true : formData.hasReadableNutritionLabel,
+      labelRejectionReason: enteredMacros ? null : formData.labelRejectionReason,
       detectedCategory:
         enteredMacros && formData.detectedCategory === 'front_of_pack_no_label'
           ? 'pet_food_label'

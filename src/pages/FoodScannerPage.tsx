@@ -81,14 +81,25 @@ export default function FoodScannerPage() {
     if (url) setPreviewUrl(url)
     setMode('results')
 
-    const isFrontOfPack =
+    const isUnreadableLabel =
+      adaptedData.hasReadableNutritionLabel === false ||
       adaptedData.detectedCategory === 'front_of_pack_no_label' ||
       (adaptedData.hasGuaranteedAnalysis === false &&
-        adaptedData.detectedCategory !== 'whole_or_human_food' &&
-        adaptedData.isFoodItem !== false)
+        adaptedData.detectedCategory !== 'whole_or_human_food')
 
-    if (isFrontOfPack) {
-      addToast('Front packaging detected — scan the back label for nutrition facts.', 'info')
+    if (adaptedData.isFoodItem === false || adaptedData.labelRejectionReason === 'not_food') {
+      addToast('Not a pet food nutrition label — please retake or upload a label photo.', 'info')
+    } else if (isUnreadableLabel) {
+      const reasonToast: Record<string, string> = {
+        front_of_pack: 'Front packaging detected — flip the bag to scan the back nutrition label.',
+        blurry_or_glare: 'Label text is too blurry or glared — please retake a clearer close-up.',
+        cropped_label: 'Nutrition table is cut off — please capture the full Guaranteed Analysis table.',
+      }
+      addToast(
+        reasonToast[adaptedData.labelRejectionReason || ''] ||
+          'Readable nutrition label needed — please scan the back label or enter values manually.',
+        'info'
+      )
     } else {
       addToast('Food label analyzed successfully!', 'success')
     }
@@ -231,6 +242,8 @@ export default function FoodScannerPage() {
       price: alt.price,
       confidence: 'high',
       hasGuaranteedAnalysis: true,
+      hasReadableNutritionLabel: true,
+      labelRejectionReason: null,
       detectedCategory: 'pet_food_label',
     })
     setIsSavedToLibrary(true)
@@ -309,9 +322,18 @@ export default function FoodScannerPage() {
         )}
 
         {/* MODE 3: Results View */}
-        {mode === 'results' && scannedData && (
+        {mode === 'results' && scannedData && (() => {
+          const isNotFood =
+            scannedData.isFoodItem === false || scannedData.labelRejectionReason === 'not_food'
+          const isLabelUnreadable =
+            scannedData.hasReadableNutritionLabel === false ||
+            scannedData.detectedCategory === 'front_of_pack_no_label' ||
+            (scannedData.hasGuaranteedAnalysis === false &&
+              scannedData.detectedCategory !== 'whole_or_human_food')
+
+          return (
           <div className="animate-slide-up space-y-8">
-            {scannedData.isFoodItem === false ? (
+            {isNotFood ? (
               <div className="rounded-2xl border-2 border-amber-300 dark:border-amber-400/30 bg-amber-50/90 dark:bg-amber-500/15 p-8 text-center shadow-sm space-y-4 max-w-xl mx-auto my-8">
                 <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-100 dark:bg-amber-500/15 text-amber-600 dark:text-amber-300">
                   <AlertTriangle className="h-8 w-8" />
@@ -322,7 +344,7 @@ export default function FoodScannerPage() {
                   </h2>
                   <p className="text-sm text-amber-900/80 dark:text-amber-300 leading-relaxed">
                     {scannedData.suitabilityNote ||
-                      'The uploaded image does not appear to be a pet food packaging or food product. Please upload a clear photo of an actual pet food label or nutrition guaranteed analysis table.'}
+                      'The captured or uploaded image does not appear to be pet food packaging or a nutrition label. Please retake or upload a clear photo of the Guaranteed Analysis table.'}
                   </p>
                 </div>
                 <div className="pt-2 flex justify-center">
@@ -332,7 +354,7 @@ export default function FoodScannerPage() {
                     className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-amber-700 transition cursor-pointer"
                   >
                     <RotateCcw className="h-4 w-4" />
-                    <span>Upload a Pet Food Photo</span>
+                    <span>Retake / Upload Back Label</span>
                   </button>
                 </div>
               </div>
@@ -343,10 +365,17 @@ export default function FoodScannerPage() {
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="inline-flex items-center gap-1 rounded-full bg-brand-sage/10 px-2.5 py-0.5 text-xs font-bold text-brand-accent">
-                          <Sparkles className="h-3.5 w-3.5" />
-                          Analysis Completed
-                        </span>
+                        {isLabelUnreadable ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            Nutrition Label Required
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-brand-sage/10 px-2.5 py-0.5 text-xs font-bold text-brand-accent">
+                            <Sparkles className="h-3.5 w-3.5" />
+                            Analysis Completed
+                          </span>
+                        )}
                         <span className="text-xs text-foreground/50">
                           ID: #{Math.abs(scannedData.productName.length * 4829).toString().slice(0, 5)}
                         </span>
@@ -357,37 +386,41 @@ export default function FoodScannerPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={handleSaveToLibrary}
-                        disabled={isSavedToLibrary}
-                        className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold transition shadow-xs ${
-                          isSavedToLibrary
-                            ? 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-400/30 cursor-default'
-                            : 'border border-foreground/20 bg-card text-foreground hover:border-brand-sage hover:bg-background/50'
-                        }`}
-                      >
-                        {isSavedToLibrary ? (
-                          <>
-                            <CheckCircle className="h-4 w-4 text-emerald-700 dark:text-emerald-300" />
-                            <span>Saved in Library</span>
-                          </>
-                        ) : (
-                          <>
-                            <BookmarkPlus className="h-4 w-4 text-brand-accent" />
-                            <span>Save to Food Library</span>
-                          </>
-                        )}
-                      </button>
+                      {!isLabelUnreadable && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleSaveToLibrary}
+                            disabled={isSavedToLibrary}
+                            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold transition shadow-xs ${
+                              isSavedToLibrary
+                                ? 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-400/30 cursor-default'
+                                : 'border border-foreground/20 bg-card text-foreground hover:border-brand-sage hover:bg-background/50'
+                            }`}
+                          >
+                            {isSavedToLibrary ? (
+                              <>
+                                <CheckCircle className="h-4 w-4 text-emerald-700 dark:text-emerald-300" />
+                                <span>Saved in Library</span>
+                              </>
+                            ) : (
+                              <>
+                                <BookmarkPlus className="h-4 w-4 text-brand-accent" />
+                                <span>Save to Food Library</span>
+                              </>
+                            )}
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={handleLogMeal}
-                        className="inline-flex items-center gap-2 rounded-xl bg-brand-dark px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-brand-sage transition active:scale-[0.98]"
-                      >
-                        <Utensils className="h-4 w-4 text-amber-300" />
-                        <span>Log as Meal Now</span>
-                      </button>
+                          <button
+                            type="button"
+                            onClick={handleLogMeal}
+                            className="inline-flex items-center gap-2 rounded-xl bg-brand-dark px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-brand-sage transition active:scale-[0.98]"
+                          >
+                            <Utensils className="h-4 w-4 text-amber-300" />
+                            <span>Log as Meal Now</span>
+                          </button>
+                        </>
+                      )}
 
                       <button
                         type="button"
@@ -459,7 +492,7 @@ export default function FoodScannerPage() {
 
                   {/* Right Column (7 Cols): Verdict Card & Alternative Suggestions */}
                   <div className="space-y-6 lg:col-span-7">
-                    {/* Suitability Verdict Card */}
+                    {/* Suitability Verdict Card (or Tailored Unreadable-Label Retry Card) */}
                     <VerdictCard
                       data={scannedData}
                       activePet={activePet}
@@ -467,17 +500,20 @@ export default function FoodScannerPage() {
                       onEnterManually={handleEnterManually}
                     />
 
-                    {/* Value & Budget Comparison + Smart Alternatives */}
-                    <AlternativeSuggestions
-                      data={scannedData}
-                      onSelectAlternative={handleSelectAlternative}
-                    />
+                    {/* Value & Budget Comparison + Smart Alternatives (only once nutrition label is readable) */}
+                    {!isLabelUnreadable && (
+                      <AlternativeSuggestions
+                        data={scannedData}
+                        onSelectAlternative={handleSelectAlternative}
+                      />
+                    )}
                   </div>
                 </div>
               </>
             )}
           </div>
-        )}
+          )
+        })()}
       </div>
     </div>
   )

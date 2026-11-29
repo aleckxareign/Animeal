@@ -355,15 +355,16 @@ export default function VerdictCard({
   onScanBackLabel,
   onEnterManually,
 }: VerdictCardProps) {
-  if (data.isFoodItem === false) {
+  if (data.isFoodItem === false || data.labelRejectionReason === 'not_food') {
     return null
   }
 
-  const isMissingNutritionLabel =
+  const isLabelUnreadable =
+    data.hasReadableNutritionLabel === false ||
     data.detectedCategory === 'front_of_pack_no_label' ||
     (data.hasGuaranteedAnalysis === false && data.detectedCategory !== 'whole_or_human_food')
 
-  if (isMissingNutritionLabel) {
+  if (isLabelUnreadable) {
     const brandLabel =
       data.brand && data.brand !== 'N/A' && data.brand !== 'Detected Brand'
         ? data.brand.trim()
@@ -374,6 +375,49 @@ export default function VerdictCard({
         ? `${brandLabel} ${productLabel}`
         : productLabel
 
+    const reason =
+      data.labelRejectionReason ||
+      (data.detectedCategory === 'front_of_pack_no_label' ? 'front_of_pack' : 'blurry_or_glare')
+
+    const reasonCopy = {
+      front_of_pack: {
+        badge: 'Back Label Required',
+        title: 'Front Packaging Detected — Nutrition Label Needed',
+        body: (
+          <>
+            Front of packaging detected for <strong className="text-foreground">{identifiedProduct}</strong> — please flip the bag or pouch over and capture or upload the Guaranteed Analysis table on the back.
+          </>
+        ),
+      },
+      blurry_or_glare: {
+        badge: 'Blurry or Glare Detected',
+        title: 'Nutrition Label Unclear — Clearer Photo Needed',
+        body: (
+          <>
+            Text is too blurry or glared to read the Guaranteed Analysis numbers accurately. Flatten the label under bright, indirect light and retake or upload a clearer close-up of the nutrition label.
+          </>
+        ),
+      },
+      cropped_label: {
+        badge: 'Cropped Label Detected',
+        title: 'Nutrition Table Cut Off — Full Label Needed',
+        body: (
+          <>
+            Part of the Guaranteed Analysis table is cropped out of frame. Step back slightly so the full nutrition table (Protein, Fat, Fiber, and Moisture) is clearly visible, then retake or upload again.
+          </>
+        ),
+      },
+      not_food: {
+        badge: 'Not a Pet Food Label',
+        title: 'Not a Food Item Detected',
+        body: (
+          <>
+            This photo does not appear to show pet food packaging or a nutrition label. Please capture or upload a clear photo of the Guaranteed Analysis table on your pet food packaging.
+          </>
+        ),
+      },
+    }[reason]
+
     return (
       <div className="rounded-2xl border-2 border-amber-300/80 dark:border-amber-400/30 bg-gradient-to-br from-amber-50/90 via-card to-teal-50/70 dark:from-amber-500/10 dark:via-card dark:to-teal-500/10 p-6 sm:p-7 shadow-sm space-y-5">
         <div className="flex items-start gap-4">
@@ -382,20 +426,20 @@ export default function VerdictCard({
           </div>
           <div className="space-y-1.5">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-600/10 dark:bg-teal-400/15 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-teal-800 dark:text-teal-300">
-              Back Label Required
+              {reasonCopy.badge}
             </span>
             <h2 className="font-display text-xl sm:text-2xl font-extrabold text-foreground">
-              Front Packaging Detected — Nutrition Label Needed
+              {reasonCopy.title}
             </h2>
             <p className="text-sm text-foreground/80 leading-relaxed">
-              We identified <strong className="text-foreground">{identifiedProduct}</strong>, but the Guaranteed Analysis table isn&apos;t visible in this photo. Flip the packaging over and scan the back label for an accurate nutrient breakdown.
+              {reasonCopy.body}
             </p>
           </div>
         </div>
 
         {(data.packageWeight || data.category || data.species) && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-foreground/10 bg-card/80 px-4 py-2.5 text-xs text-foreground/75">
-            <span className="font-semibold text-foreground">Detected from front pack:</span>
+            <span className="font-semibold text-foreground">Detected packaging info:</span>
             <span className="rounded-md bg-teal-600/10 px-2 py-0.5 font-semibold text-teal-800 dark:text-teal-300 capitalize">
               {data.species === 'cat' ? '🐱 Cat' : '🐶 Dog'}
             </span>
@@ -418,7 +462,7 @@ export default function VerdictCard({
               className="inline-flex items-center gap-2 rounded-xl bg-teal-700 hover:bg-teal-800 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm transition active:scale-[0.98] cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
-              <span>Scan Back Label</span>
+              <span>Retake / Upload Back Label</span>
             </button>
           )}
           {onEnterManually && (
@@ -428,7 +472,7 @@ export default function VerdictCard({
               className="inline-flex items-center gap-2 rounded-xl border border-amber-400/60 dark:border-amber-400/40 bg-card hover:bg-amber-50 dark:hover:bg-amber-500/10 px-5 py-2.5 text-xs sm:text-sm font-bold text-foreground shadow-2xs transition active:scale-[0.98] cursor-pointer"
             >
               <Edit3 className="h-4 w-4 text-amber-700 dark:text-amber-300" />
-              <span>Enter Manually</span>
+              <span>Enter Nutrition Manually</span>
             </button>
           )}
         </div>

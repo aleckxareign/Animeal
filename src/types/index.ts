@@ -209,6 +209,12 @@ export type ScanDetectedCategory =
   | 'whole_or_human_food'
   | 'unrelated_image'
 
+export type LabelRejectionReason =
+  | 'front_of_pack'
+  | 'blurry_or_glare'
+  | 'cropped_label'
+  | 'not_food'
+
 export type ScanResult = {
   productName: string
   product?: string
@@ -229,6 +235,8 @@ export type ScanResult = {
   isFoodItem?: boolean
   detectedCategory?: ScanDetectedCategory
   hasGuaranteedAnalysis?: boolean
+  hasReadableNutritionLabel?: boolean
+  labelRejectionReason?: LabelRejectionReason | null
   targetSpecies?: Species | 'both' | 'unknown'
   foodType?: FoodCategory
   suitability?: 'safe' | 'caution' | 'unsafe' | 'unknown'

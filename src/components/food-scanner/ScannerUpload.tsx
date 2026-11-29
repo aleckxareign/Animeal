@@ -12,7 +12,7 @@ import {
   RefreshCw,
   AlertCircle,
 } from 'lucide-react'
-import type { Species, FoodCategory, ScanResult, Pet } from '../../types'
+import type { Species, FoodCategory, ScanResult, Pet, LabelRejectionReason } from '../../types'
 import { api } from '../../services/api'
 import { scanLabel } from '../../services/gemini'
 import { supabaseStorage } from '../../services/supabase-storage'
@@ -171,11 +171,11 @@ export default function ScannerUpload({
     }
   }
 
-  // Helper to resize/compress images on an HTML <canvas> (maxWidth / longest side 768px, JPEG quality 0.7 -> ~60-120 KB)
+  // Helper to resize/compress images on an HTML <canvas> (1024px max dimension, JPEG quality 0.78 to keep small label text crisp)
   const compressImage = (
     file: File | Blob,
-    maxWidth = 768,
-    quality = 0.7
+    maxDimension = 1024,
+    quality = 0.78
   ): Promise<{ base64: string; mimeType: string; dataUrl: string; blob: Blob }> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
@@ -188,8 +188,8 @@ export default function ScannerUpload({
           let height = img.height
           const maxSide = Math.max(width, height)
 
-          if (maxSide > maxWidth) {
-            const scale = maxWidth / maxSide
+          if (maxSide > maxDimension) {
+            const scale = maxDimension / maxSide
             width = Math.round(width * scale)
             height = Math.round(height * scale)
           }
@@ -239,8 +239,19 @@ export default function ScannerUpload({
   ): ScannedFoodData => {
     const isFoodItem = scanRes.isFoodItem !== false
     const detectedCat = scanRes.detectedCategory as ScannedFoodData['detectedCategory']
+    const validReasons: LabelRejectionReason[] = [
+      'front_of_pack',
+      'blurry_or_glare',
+      'cropped_label',
+      'not_food',
+    ]
+    const rawReason =
+      typeof scanRes.labelRejectionReason === 'string' &&
+      validReasons.includes(scanRes.labelRejectionReason as LabelRejectionReason)
+        ? (scanRes.labelRejectionReason as LabelRejectionReason)
+        : null
 
-    if (!isFoodItem || detectedCat === 'unrelated_image') {
+    if (!isFoodItem || detectedCat === 'unrelated_image' || rawReason === 'not_food') {
       return {
         productName: String(scanRes.product || scanRes.productName || 'Not a food item'),
         product: String(scanRes.product || scanRes.productName || 'Not a food item'),
@@ -249,26 +260,28 @@ export default function ScannerUpload({
         category: 'dry',
         calories: null,
         caloriesPer100g: null,
-        protein: null,
-        crudeProteinPct: null,
-        fat: null,
-        crudeFatPct: null,
-        fiber: null,
-        crudeFiberPct: null,
-        moisture: null,
-        moisturePct: null,
+        protein: 0,
+        crudeProteinPct: 0,
+        fat: 0,
+        crudeFatPct: 0,
+        fiber: 0,
+        crudeFiberPct: 0,
+        moisture: 0,
+        moisturePct: 0,
         packageWeight: null,
         price: null,
         confidence: 'low',
         suitability: 'unknown',
         suitabilityNote: String(
           scanRes.suitabilityNote ||
-            'Hindi ito pagkain ng alaga o food product. Mangyaring mag-upload ng malinaw na litrato ng pet food packaging o pagkain.'
+            'Hindi ito pagkain ng alaga o food product. Mangyaring mag-upload ng malinaw na litrato ng pet food nutrition label.'
         ),
         ingredients: [],
         isFoodItem: false,
         detectedCategory: 'unrelated_image',
         hasGuaranteedAnalysis: false,
+        hasReadableNutritionLabel: false,
+        labelRejectionReason: 'not_food',
         imageUrl,
       }
     }
@@ -283,50 +296,67 @@ export default function ScannerUpload({
     const validCategories: FoodCategory[] = ['dry', 'wet', 'treat', 'raw', 'homemade']
     const rawFoodType = scanRes.foodType as FoodCategory | undefined
 
-    const isFrontOfPack =
-      detectedCat === 'front_of_pack_no_label' ||
-      (scanRes.hasGuaranteedAnalysis === false && detectedCat !== 'whole_or_human_food')
-
-    const hasGuaranteedAnalysis =
-      typeof scanRes.hasGuaranteedAnalysis === 'boolean'
-        ? scanRes.hasGuaranteedAnalysis
-        : detectedCat === 'pet_food_label'
-
-    const calories = isFrontOfPack
-      ? null
-      : typeof scanRes.caloriesPer100g === 'number'
+    const rawCalories =
+      typeof scanRes.caloriesPer100g === 'number'
         ? scanRes.caloriesPer100g
         : typeof scanRes.calories === 'number'
           ? scanRes.calories
           : null
-    const protein = isFrontOfPack
-      ? 0
-      : typeof scanRes.crudeProteinPct === 'number'
+    const rawProtein =
+      typeof scanRes.crudeProteinPct === 'number'
         ? scanRes.crudeProteinPct
         : typeof scanRes.protein === 'number'
           ? scanRes.protein
           : null
-    const fat = isFrontOfPack
-      ? 0
-      : typeof scanRes.crudeFatPct === 'number'
+    const rawFat =
+      typeof scanRes.crudeFatPct === 'number'
         ? scanRes.crudeFatPct
         : typeof scanRes.fat === 'number'
           ? scanRes.fat
           : null
-    const fiber = isFrontOfPack
-      ? 0
-      : typeof scanRes.crudeFiberPct === 'number'
+    const rawFiber =
+      typeof scanRes.crudeFiberPct === 'number'
         ? scanRes.crudeFiberPct
         : typeof scanRes.fiber === 'number'
           ? scanRes.fiber
           : null
-    const moisture = isFrontOfPack
-      ? 0
-      : typeof scanRes.moisturePct === 'number'
+    const rawMoisture =
+      typeof scanRes.moisturePct === 'number'
         ? scanRes.moisturePct
         : typeof scanRes.moisture === 'number'
           ? scanRes.moisture
           : null
+
+    const hasAnyNumericMacro =
+      (rawProtein !== null && rawProtein > 0) ||
+      (rawFat !== null && rawFat > 0) ||
+      (rawFiber !== null && rawFiber > 0) ||
+      (rawMoisture !== null && rawMoisture > 0) ||
+      (rawCalories !== null && rawCalories > 0)
+
+    const modelSaysReadable =
+      typeof scanRes.hasReadableNutritionLabel === 'boolean'
+        ? scanRes.hasReadableNutritionLabel
+        : typeof scanRes.hasGuaranteedAnalysis === 'boolean'
+          ? scanRes.hasGuaranteedAnalysis
+          : detectedCat === 'pet_food_label'
+
+    const hasReadableNutritionLabel =
+      detectedCat !== 'front_of_pack_no_label' &&
+      rawReason === null &&
+      modelSaysReadable &&
+      hasAnyNumericMacro
+
+    const labelRejectionReason: LabelRejectionReason | null = hasReadableNutritionLabel
+      ? null
+      : rawReason ??
+        (detectedCat === 'front_of_pack_no_label' ? 'front_of_pack' : 'blurry_or_glare')
+
+    const calories = hasReadableNutritionLabel ? rawCalories : null
+    const protein = hasReadableNutritionLabel ? rawProtein : 0
+    const fat = hasReadableNutritionLabel ? rawFat : 0
+    const fiber = hasReadableNutritionLabel ? rawFiber : 0
+    const moisture = hasReadableNutritionLabel ? rawMoisture : 0
 
     const resolvedCategory: FoodCategory =
       rawFoodType && validCategories.includes(rawFoodType)
@@ -337,13 +367,20 @@ export default function ScannerUpload({
 
     const packageWeight = typeof scanRes.packageWeight === 'number' ? scanRes.packageWeight : null
     const price = typeof scanRes.price === 'number' ? scanRes.price : null
-    const confidence = (scanRes.confidence as 'high' | 'medium' | 'low') || (isFrontOfPack ? 'medium' : 'high')
-    const suitability = scanRes.suitability as 'safe' | 'caution' | 'unsafe' | 'unknown' | undefined
+    const confidence =
+      (scanRes.confidence as 'high' | 'medium' | 'low') ||
+      (hasReadableNutritionLabel ? 'high' : labelRejectionReason === 'front_of_pack' ? 'medium' : 'low')
+    const suitability = hasReadableNutritionLabel
+      ? (scanRes.suitability as 'safe' | 'caution' | 'unsafe' | 'unknown' | undefined)
+      : 'unknown'
     const suitabilityNote = typeof scanRes.suitabilityNote === 'string' ? scanRes.suitabilityNote : undefined
-    const ingredients = Array.isArray(scanRes.ingredients) ? (scanRes.ingredients as string[]) : undefined
+    const ingredients =
+      hasReadableNutritionLabel && Array.isArray(scanRes.ingredients)
+        ? (scanRes.ingredients as string[])
+        : []
 
     const resolvedDetectedCategory: ScannedFoodData['detectedCategory'] =
-      detectedCat === 'front_of_pack_no_label' || isFrontOfPack
+      labelRejectionReason === 'front_of_pack' || detectedCat === 'front_of_pack_no_label'
         ? 'front_of_pack_no_label'
         : detectedCat === 'whole_or_human_food'
           ? 'whole_or_human_food'
@@ -375,7 +412,9 @@ export default function ScannerUpload({
       ingredients,
       isFoodItem: true,
       detectedCategory: resolvedDetectedCategory,
-      hasGuaranteedAnalysis,
+      hasGuaranteedAnalysis: hasReadableNutritionLabel,
+      hasReadableNutritionLabel,
+      labelRejectionReason,
       imageUrl,
     }
   }
@@ -398,8 +437,8 @@ export default function ScannerUpload({
     let abortController: AbortController | null = null
 
     try {
-      // Compress/resize on canvas (maxWidth 768px, JPEG quality 0.7 -> ~60-120 KB) before scanning
-      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 768, 0.7)
+      // Compress/resize on canvas (1024px max dimension, JPEG quality 0.78) so small Guaranteed Analysis text stays crisp
+      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 1024, 0.78)
 
       abortController = new AbortController()
       const scanId = onScanBegin(dataUrl, abortController)

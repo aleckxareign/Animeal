@@ -9,7 +9,7 @@
  * read from the VITE_GEMINI_API_KEY env-var (set in .env).
  */
 
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai'
+import { GoogleGenAI, MediaResolution, ThinkingLevel, Type } from '@google/genai'
 import type { GeminiChatMessage as ChatMessage, PetProfile, ScanResult } from '../types'
 
 // ─── Client singleton ──────────────────────────────────────────
@@ -23,7 +23,13 @@ function getClient(): GoogleGenAI {
     )
   }
   if (!cachedClient) {
-    cachedClient = new GoogleGenAI({ apiKey: API_KEY })
+    cachedClient = new GoogleGenAI({
+      apiKey: API_KEY,
+      // Disable SDK exponential backoff retries (default 5 attempts) so transient 429/503 fail over immediately
+      httpOptions: {
+        retryOptions: { attempts: 1 },
+      },
+    })
   }
   return cachedClient
 }
@@ -42,6 +48,8 @@ const VISION_MODELS = [
   'gemini-flash-lite-latest',
   'gemini-3.1-flash-lite',
 ]
+const CHAT_MODEL_TIMEOUT_MS = 3500
+const VISION_MODEL_TIMEOUT_MS = 6000
 
 function withTimeout<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) {
@@ -150,7 +158,7 @@ export async function askMealie(
           contents,
           config,
         }),
-        7000,
+        CHAT_MODEL_TIMEOUT_MS,
         signal,
       )
 
@@ -191,15 +199,20 @@ export async function askMealieStream(
           contents,
           config,
         }),
-        7000,
+        CHAT_MODEL_TIMEOUT_MS,
         signal,
       )
 
-      for await (const chunk of stream) {
+      const iterator = stream[Symbol.asyncIterator]()
+      while (true) {
         if (signal?.aborted) {
           throw new DOMException('Request aborted', 'AbortError')
         }
-        const text = chunk.text
+        const nextStep = fullText
+          ? await iterator.next()
+          : await withTimeout(iterator.next(), CHAT_MODEL_TIMEOUT_MS, signal)
+        if (nextStep.done) break
+        const text = nextStep.value?.text
         if (text) {
           fullText += text
           onChunk(text)
@@ -238,41 +251,35 @@ ${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `- Dietary preferen
 Evaluate suitability specifically for this pet — considering species toxicity, life-stage suitability, and their dietary preferences/avoided foods.`
     : `\nNo active pet profile. Evaluate general dog/cat safety. Note in suitabilityNote that registering a pet profile enables personalized life-stage and preference checks.`
 
-  return `You are an expert veterinary nutritionist AI. Analyze this image.
+  return `You are an expert veterinary nutritionist AI. Analyze this image strictly.
 
-STEP 1 — CLASSIFY THE IMAGE:
-• If this image shows pet food packaging WITH a visible, readable Guaranteed Analysis / Nutrition Facts table:
-  - isFoodItem: true
-  - detectedCategory: "pet_food_label"
-  - hasGuaranteedAnalysis: true
-• If this image shows front-of-pack pet food packaging (front of bag, pouch, or can) where the Guaranteed Analysis / Nutrition Facts table is NOT visible or readable:
-  - isFoodItem: true
-  - detectedCategory: "front_of_pack_no_label"
-  - hasGuaranteedAnalysis: false
-  - Extract ONLY brand, product, targetSpecies ("dog" | "cat" | "both" | "unknown"), foodType ("dry" | "wet" | "treat" | "raw" | "homemade"), and packageWeight (in grams, or null if not visible).
-  - Leave macro percentages as 0 (crudeProteinPct: 0, crudeFatPct: 0, crudeFiberPct: 0, moisturePct: 0) and caloriesPer100g: null — DO NOT guess nutrition facts from memory!
-  - Set price: null (unless visible), confidence: "medium", suitability: "unknown", ingredients: [], and suitabilityNote explaining in Taglish to flip the packaging over and scan the back Guaranteed Analysis table.
-• If this image is human food or whole ingredients (e.g. cooked chicken, carrots, fruits, meat):
-  - isFoodItem: true
-  - detectedCategory: "whole_or_human_food"
-  - hasGuaranteedAnalysis: false
-• If this image is NOT a food item (e.g., person, household object, blank/blurry screen, car, electronics, landscape, or non-food):
-  - isFoodItem: false
-  - detectedCategory: "unrelated_image"
-  - hasGuaranteedAnalysis: false
-  - brand: "N/A"
-  - product: "Not a food item"
-  - targetSpecies: "unknown", foodType: "dry"
-  - caloriesPer100g: null, crudeProteinPct: null, crudeFatPct: null, crudeFiberPct: null, moisturePct: null, packageWeight: null, price: null
-  - confidence: "low"
-  - suitability: "unknown"
-  - suitabilityNote: "Hindi ito pagkain ng alaga o food product. Mangyaring mag-upload ng malinaw na litrato ng pet food packaging o pagkain."
-  - ingredients: []
+STEP 1 — STRICT NUTRITION LABEL GATE:
+Set hasReadableNutritionLabel: true (and hasGuaranteedAnalysis: true, labelRejectionReason: null) ONLY IF a Guaranteed Analysis / Nutrition Facts table with clearly legible numeric values (Crude Protein, Crude Fat, Crude Fiber, or Moisture/Calories) is visibly readable in this exact image.
 
-CRITICAL RULE: ONLY set hasGuaranteedAnalysis to true when the Guaranteed Analysis / Nutrition Facts table is actually visible and readable in the image.
+Otherwise set hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, leave ALL macro percentages as 0 (crudeProteinPct: 0, crudeFatPct: 0, crudeFiberPct: 0, moisturePct: 0) and caloriesPer100g: null — NEVER guess, estimate from memory, or fabricate macro percentages! Pick the exact labelRejectionReason:
+• Front of bag/pouch/can without visible Guaranteed Analysis table:
+  - isFoodItem: true, detectedCategory: "front_of_pack_no_label"
+  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "front_of_pack"
+  - Extract ONLY brand, product, targetSpecies, foodType, and packageWeight (or null). Leave macros 0, caloriesPer100g null, ingredients [], suitability "unknown", confidence "medium".
+• Nutrition table is present/partially visible, but text/numbers are too blurry, out-of-focus, dark, or obscured by glare to read reliably:
+  - isFoodItem: true, detectedCategory: "pet_food_label"
+  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "blurry_or_glare"
+  - Extract brand/product if legible, leave macros 0, caloriesPer100g null, suitability "unknown", confidence "low".
+• Nutrition table is cut off / cropped so numeric percentages cannot be reliably read:
+  - isFoodItem: true, detectedCategory: "pet_food_label"
+  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "cropped_label"
+  - Extract brand/product if legible, leave macros 0, caloriesPer100g null, suitability "unknown", confidence "low".
+• Image is NOT food or pet food packaging (person, object, blank screen, landscape, etc.):
+  - isFoodItem: false, detectedCategory: "unrelated_image"
+  - hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, labelRejectionReason: "not_food"
+  - brand: "N/A", product: "Not a food item", targetSpecies: "unknown", foodType: "dry"
+  - caloriesPer100g: null, crudeProteinPct: 0, crudeFatPct: 0, crudeFiberPct: 0, moisturePct: 0, packageWeight: null, price: null
+  - confidence: "low", suitability: "unknown", ingredients: []
+  - suitabilityNote: "Hindi ito pagkain ng alaga o food product. Mangyaring mag-upload ng malinaw na litrato ng pet food nutrition label."
 
-STEP 2 — IF isFoodItem IS TRUE AND detectedCategory IS "pet_food_label" OR "whole_or_human_food":
-• Extract nutritional values from the visible table or estimate for whole foods. If not visible or readable, use null.
+STEP 2 — ONLY IF hasReadableNutritionLabel IS TRUE:
+• Extract the exact printed nutritional values from the visible Guaranteed Analysis / Nutrition Facts table (use null only for fields not printed).
+• Set detectedCategory: "pet_food_label", hasReadableNutritionLabel: true, hasGuaranteedAnalysis: true, labelRejectionReason: null.
 • Determine targetSpecies ("dog" | "cat" | "both" | "unknown") and foodType ("dry" | "wet" | "treat" | "raw" | "homemade").
 • Determine "suitability":
   - "safe" = standard pet food with no concerning ingredients, appropriate for the pet
@@ -304,6 +311,12 @@ export async function scanLabel(
           enum: ['pet_food_label', 'front_of_pack_no_label', 'whole_or_human_food', 'unrelated_image'],
         },
         hasGuaranteedAnalysis: { type: Type.BOOLEAN },
+        hasReadableNutritionLabel: { type: Type.BOOLEAN },
+        labelRejectionReason: {
+          type: Type.STRING,
+          enum: ['front_of_pack', 'blurry_or_glare', 'cropped_label', 'not_food'],
+          nullable: true,
+        },
         brand: { type: Type.STRING },
         product: { type: Type.STRING },
         targetSpecies: {
@@ -330,6 +343,8 @@ export async function scanLabel(
         'isFoodItem',
         'detectedCategory',
         'hasGuaranteedAnalysis',
+        'hasReadableNutritionLabel',
+        'labelRejectionReason',
         'brand',
         'product',
         'targetSpecies',
@@ -349,6 +364,7 @@ export async function scanLabel(
     },
     temperature: 0.4,
     maxOutputTokens: 500,
+    mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
     thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
 
@@ -377,7 +393,7 @@ export async function scanLabel(
           contents,
           config,
         }),
-        10000,
+        VISION_MODEL_TIMEOUT_MS,
         signal,
       )
 
