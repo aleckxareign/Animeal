@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import {
   Edit3,
   Check,
@@ -22,14 +22,23 @@ import { formatMoney } from '../../utils/formatters'
 type ExtractedDataEditorProps = {
   data: ScannedFoodData
   onUpdate: (updated: ScannedFoodData) => void
+  openEditTrigger?: number
 }
 
 export default function ExtractedDataEditor({
   data,
   onUpdate,
+  openEditTrigger = 0,
 }: ExtractedDataEditorProps) {
   const [isEditing, setIsEditing] = useState(false)
   const [formData, setFormData] = useState<ScannedFoodData>(data)
+
+  useEffect(() => {
+    if (openEditTrigger > 0) {
+      setFormData(data)
+      setIsEditing(true)
+    }
+  }, [openEditTrigger, data])
 
   const handleStartEdit = () => {
     setFormData(data)
@@ -47,6 +56,7 @@ export default function ExtractedDataEditor({
     const fat = formData.fat !== null && formData.fat !== undefined ? Number(formData.fat) : null
     const fiber = formData.fiber !== null && formData.fiber !== undefined ? Number(formData.fiber) : null
     const moisture = formData.moisture !== null && formData.moisture !== undefined ? Number(formData.moisture) : null
+    const enteredMacros = (protein ?? 0) > 0 || (fat ?? 0) > 0 || (moisture ?? 0) > 0
 
     onUpdate({
       ...formData,
@@ -62,6 +72,11 @@ export default function ExtractedDataEditor({
       moisturePct: moisture,
       packageWeight: formData.packageWeight ? Number(formData.packageWeight) : null,
       price: formData.price !== null ? Number(formData.price) : null,
+      hasGuaranteedAnalysis: enteredMacros ? true : formData.hasGuaranteedAnalysis,
+      detectedCategory:
+        enteredMacros && formData.detectedCategory === 'front_of_pack_no_label'
+          ? 'pet_food_label'
+          : formData.detectedCategory,
     })
     setIsEditing(false)
   }

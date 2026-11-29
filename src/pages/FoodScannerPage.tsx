@@ -37,8 +37,10 @@ export default function FoodScannerPage() {
   const [previewUrl, setPreviewUrl] = useState<string | undefined>(undefined)
   const [isSavedToLibrary, setIsSavedToLibrary] = useState<boolean>(false)
   const [scanError, setScanError] = useState<string | null>(null)
+  const [editRequestCount, setEditRequestCount] = useState<number>(0)
   const abortControllerRef = useRef<AbortController | null>(null)
   const activeScanIdRef = useRef(0)
+  const editorSectionRef = useRef<HTMLDivElement | null>(null)
 
   // Abort any in-flight scan request on unmount
   useEffect(() => {
@@ -63,14 +65,41 @@ export default function FoodScannerPage() {
   // Gemini Vision returned parsed label data
   const handleScanSuccess = (data: ScannedFoodData, url?: string) => {
     abortControllerRef.current = null
+    const hasExplicitTargetSpecies = data.targetSpecies === 'dog' || data.targetSpecies === 'cat'
     const adaptedData: ScannedFoodData = {
       ...data,
-      species: activePet ? activePet.species : data.species,
+      species: hasExplicitTargetSpecies
+        ? data.targetSpecies === 'dog'
+          ? 'dog'
+          : 'cat'
+        : activePet
+          ? activePet.species
+          : data.species,
     }
     setScannedData(adaptedData)
+    setEditRequestCount(0)
     if (url) setPreviewUrl(url)
     setMode('results')
-    addToast('Food label analyzed successfully!', 'success')
+
+    const isFrontOfPack =
+      adaptedData.detectedCategory === 'front_of_pack_no_label' ||
+      (adaptedData.hasGuaranteedAnalysis === false &&
+        adaptedData.detectedCategory !== 'whole_or_human_food' &&
+        adaptedData.isFoodItem !== false)
+
+    if (isFrontOfPack) {
+      addToast('Front packaging detected — scan the back label for nutrition facts.', 'info')
+    } else {
+      addToast('Food label analyzed successfully!', 'success')
+    }
+  }
+
+  // Open ExtractedDataEditor and scroll to it for manual entry
+  const handleEnterManually = () => {
+    setEditRequestCount((c) => c + 1)
+    window.setTimeout(() => {
+      editorSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 50)
   }
 
   // Gemini Vision failed or returned empty
@@ -184,17 +213,25 @@ export default function FoodScannerPage() {
     setScannedData({
       ...scannedData,
       productName: alt.name,
+      product: alt.name,
       brand: alt.brand,
       species: alt.species[0] || 'dog',
       category: alt.category,
       calories: alt.caloriesPer100g,
+      caloriesPer100g: alt.caloriesPer100g,
       protein: alt.protein,
+      crudeProteinPct: alt.protein,
       fat: alt.fat,
+      crudeFatPct: alt.fat,
       fiber: alt.fiber,
+      crudeFiberPct: alt.fiber,
       moisture: alt.moisture,
+      moisturePct: alt.moisture,
       packageWeight: alt.packageSize,
       price: alt.price,
       confidence: 'high',
+      hasGuaranteedAnalysis: true,
+      detectedCategory: 'pet_food_label',
     })
     setIsSavedToLibrary(true)
     addToast(`Switched comparison to ${alt.name}`, 'info')
@@ -403,10 +440,13 @@ export default function FoodScannerPage() {
                     )}
 
                     {/* Extracted Data Editor Panel */}
-                    <ExtractedDataEditor
-                      data={scannedData}
-                      onUpdate={handleUpdateData}
-                    />
+                    <div ref={editorSectionRef}>
+                      <ExtractedDataEditor
+                        data={scannedData}
+                        onUpdate={handleUpdateData}
+                        openEditTrigger={editRequestCount}
+                      />
+                    </div>
 
                     {/* Helpful Philippine Tip */}
                     <div className="rounded-2xl border border-foreground/10 bg-card p-4 text-xs text-foreground/70 flex items-start gap-2.5 shadow-xs">
@@ -420,7 +460,12 @@ export default function FoodScannerPage() {
                   {/* Right Column (7 Cols): Verdict Card & Alternative Suggestions */}
                   <div className="space-y-6 lg:col-span-7">
                     {/* Suitability Verdict Card */}
-                    <VerdictCard data={scannedData} activePet={activePet} />
+                    <VerdictCard
+                      data={scannedData}
+                      activePet={activePet}
+                      onScanBackLabel={handleReset}
+                      onEnterManually={handleEnterManually}
+                    />
 
                     {/* Value & Budget Comparison + Smart Alternatives */}
                     <AlternativeSuggestions

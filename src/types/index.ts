@@ -203,6 +203,12 @@ export type GeminiChatMessage = {
 }
 
 // ===== Scanner types =====
+export type ScanDetectedCategory =
+  | 'pet_food_label'
+  | 'front_of_pack_no_label'
+  | 'whole_or_human_food'
+  | 'unrelated_image'
+
 export type ScanResult = {
   productName: string
   product?: string
@@ -221,7 +227,10 @@ export type ScanResult = {
   price: number | null
   confidence: 'high' | 'medium' | 'low'
   isFoodItem?: boolean
-  detectedCategory?: 'pet_food_label' | 'whole_or_human_food' | 'unrelated_image'
+  detectedCategory?: ScanDetectedCategory
+  hasGuaranteedAnalysis?: boolean
+  targetSpecies?: Species | 'both' | 'unknown'
+  foodType?: FoodCategory
   suitability?: 'safe' | 'caution' | 'unsafe' | 'unknown'
   suitabilityNote?: string
   ingredients?: string[]

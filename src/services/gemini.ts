@@ -241,24 +241,39 @@ Evaluate suitability specifically for this pet — considering species toxicity,
   return `You are an expert veterinary nutritionist AI. Analyze this image.
 
 STEP 1 — CLASSIFY THE IMAGE:
-• If this image is pet food packaging, guaranteed analysis table, or a pet food product:
+• If this image shows pet food packaging WITH a visible, readable Guaranteed Analysis / Nutrition Facts table:
   - isFoodItem: true
   - detectedCategory: "pet_food_label"
-• If this image is human food, whole ingredients (e.g. cooked chicken, carrots, fruits, meat):
+  - hasGuaranteedAnalysis: true
+• If this image shows front-of-pack pet food packaging (front of bag, pouch, or can) where the Guaranteed Analysis / Nutrition Facts table is NOT visible or readable:
+  - isFoodItem: true
+  - detectedCategory: "front_of_pack_no_label"
+  - hasGuaranteedAnalysis: false
+  - Extract ONLY brand, product, targetSpecies ("dog" | "cat" | "both" | "unknown"), foodType ("dry" | "wet" | "treat" | "raw" | "homemade"), and packageWeight (in grams, or null if not visible).
+  - Leave macro percentages as 0 (crudeProteinPct: 0, crudeFatPct: 0, crudeFiberPct: 0, moisturePct: 0) and caloriesPer100g: null — DO NOT guess nutrition facts from memory!
+  - Set price: null (unless visible), confidence: "medium", suitability: "unknown", ingredients: [], and suitabilityNote explaining in Taglish to flip the packaging over and scan the back Guaranteed Analysis table.
+• If this image is human food or whole ingredients (e.g. cooked chicken, carrots, fruits, meat):
   - isFoodItem: true
   - detectedCategory: "whole_or_human_food"
+  - hasGuaranteedAnalysis: false
 • If this image is NOT a food item (e.g., person, household object, blank/blurry screen, car, electronics, landscape, or non-food):
   - isFoodItem: false
   - detectedCategory: "unrelated_image"
+  - hasGuaranteedAnalysis: false
   - brand: "N/A"
   - product: "Not a food item"
-  - caloriesPer100g: null, crudeProteinPct: null, crudeFatPct: null, crudeFiberPct: null, moisturePct: null
+  - targetSpecies: "unknown", foodType: "dry"
+  - caloriesPer100g: null, crudeProteinPct: null, crudeFatPct: null, crudeFiberPct: null, moisturePct: null, packageWeight: null, price: null
+  - confidence: "low"
   - suitability: "unknown"
   - suitabilityNote: "Hindi ito pagkain ng alaga o food product. Mangyaring mag-upload ng malinaw na litrato ng pet food packaging o pagkain."
   - ingredients: []
 
-STEP 2 — IF isFoodItem IS TRUE:
-• Extract nutritional values from the packaging or estimate for whole foods. If not visible or readable, use null.
+CRITICAL RULE: ONLY set hasGuaranteedAnalysis to true when the Guaranteed Analysis / Nutrition Facts table is actually visible and readable in the image.
+
+STEP 2 — IF isFoodItem IS TRUE AND detectedCategory IS "pet_food_label" OR "whole_or_human_food":
+• Extract nutritional values from the visible table or estimate for whole foods. If not visible or readable, use null.
+• Determine targetSpecies ("dog" | "cat" | "both" | "unknown") and foodType ("dry" | "wet" | "treat" | "raw" | "homemade").
 • Determine "suitability":
   - "safe" = standard pet food with no concerning ingredients, appropriate for the pet
   - "caution" = contains fillers, by-products, artificial additives, slight species/life-stage mismatch, or ingredients the pet prefers to avoid
@@ -286,15 +301,27 @@ export async function scanLabel(
         isFoodItem: { type: Type.BOOLEAN },
         detectedCategory: {
           type: Type.STRING,
-          enum: ['pet_food_label', 'whole_or_human_food', 'unrelated_image'],
+          enum: ['pet_food_label', 'front_of_pack_no_label', 'whole_or_human_food', 'unrelated_image'],
         },
+        hasGuaranteedAnalysis: { type: Type.BOOLEAN },
         brand: { type: Type.STRING },
         product: { type: Type.STRING },
+        targetSpecies: {
+          type: Type.STRING,
+          enum: ['dog', 'cat', 'both', 'unknown'],
+        },
+        foodType: {
+          type: Type.STRING,
+          enum: ['dry', 'wet', 'treat', 'raw', 'homemade'],
+        },
         caloriesPer100g: { type: Type.NUMBER, nullable: true },
         crudeProteinPct: { type: Type.NUMBER, nullable: true },
         crudeFatPct: { type: Type.NUMBER, nullable: true },
         crudeFiberPct: { type: Type.NUMBER, nullable: true },
         moisturePct: { type: Type.NUMBER, nullable: true },
+        packageWeight: { type: Type.NUMBER, nullable: true },
+        price: { type: Type.NUMBER, nullable: true },
+        confidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
         suitability: { type: Type.STRING, enum: ['safe', 'caution', 'unsafe', 'unknown'] },
         suitabilityNote: { type: Type.STRING },
         ingredients: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -302,13 +329,19 @@ export async function scanLabel(
       required: [
         'isFoodItem',
         'detectedCategory',
+        'hasGuaranteedAnalysis',
         'brand',
         'product',
+        'targetSpecies',
+        'foodType',
         'caloriesPer100g',
         'crudeProteinPct',
         'crudeFatPct',
         'crudeFiberPct',
         'moisturePct',
+        'packageWeight',
+        'price',
+        'confidence',
         'suitability',
         'suitabilityNote',
         'ingredients',

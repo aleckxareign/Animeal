@@ -268,55 +268,95 @@ export default function ScannerUpload({
         ingredients: [],
         isFoodItem: false,
         detectedCategory: 'unrelated_image',
+        hasGuaranteedAnalysis: false,
         imageUrl,
       }
     }
 
     const productName = String(scanRes.product || scanRes.productName || defaultName || 'Scanned Pet Food')
     const brand = String(scanRes.brand || 'Detected Brand')
-    const calories =
-      typeof scanRes.caloriesPer100g === 'number'
+
+    const rawTargetSpecies = scanRes.targetSpecies as ScanResult['targetSpecies']
+    const resolvedSpecies: Species =
+      rawTargetSpecies === 'dog' || rawTargetSpecies === 'cat' ? rawTargetSpecies : species
+
+    const validCategories: FoodCategory[] = ['dry', 'wet', 'treat', 'raw', 'homemade']
+    const rawFoodType = scanRes.foodType as FoodCategory | undefined
+
+    const isFrontOfPack =
+      detectedCat === 'front_of_pack_no_label' ||
+      (scanRes.hasGuaranteedAnalysis === false && detectedCat !== 'whole_or_human_food')
+
+    const hasGuaranteedAnalysis =
+      typeof scanRes.hasGuaranteedAnalysis === 'boolean'
+        ? scanRes.hasGuaranteedAnalysis
+        : detectedCat === 'pet_food_label'
+
+    const calories = isFrontOfPack
+      ? null
+      : typeof scanRes.caloriesPer100g === 'number'
         ? scanRes.caloriesPer100g
         : typeof scanRes.calories === 'number'
           ? scanRes.calories
           : null
-    const protein =
-      typeof scanRes.crudeProteinPct === 'number'
+    const protein = isFrontOfPack
+      ? 0
+      : typeof scanRes.crudeProteinPct === 'number'
         ? scanRes.crudeProteinPct
         : typeof scanRes.protein === 'number'
           ? scanRes.protein
           : null
-    const fat =
-      typeof scanRes.crudeFatPct === 'number'
+    const fat = isFrontOfPack
+      ? 0
+      : typeof scanRes.crudeFatPct === 'number'
         ? scanRes.crudeFatPct
         : typeof scanRes.fat === 'number'
           ? scanRes.fat
           : null
-    const fiber =
-      typeof scanRes.crudeFiberPct === 'number'
+    const fiber = isFrontOfPack
+      ? 0
+      : typeof scanRes.crudeFiberPct === 'number'
         ? scanRes.crudeFiberPct
         : typeof scanRes.fiber === 'number'
           ? scanRes.fiber
           : null
-    const moisture =
-      typeof scanRes.moisturePct === 'number'
+    const moisture = isFrontOfPack
+      ? 0
+      : typeof scanRes.moisturePct === 'number'
         ? scanRes.moisturePct
         : typeof scanRes.moisture === 'number'
           ? scanRes.moisture
           : null
+
+    const resolvedCategory: FoodCategory =
+      rawFoodType && validCategories.includes(rawFoodType)
+        ? rawFoodType
+        : moisture !== null && moisture >= 60
+          ? 'wet'
+          : 'dry'
+
     const packageWeight = typeof scanRes.packageWeight === 'number' ? scanRes.packageWeight : null
     const price = typeof scanRes.price === 'number' ? scanRes.price : null
-    const confidence = (scanRes.confidence as 'high' | 'medium' | 'low') || 'high'
+    const confidence = (scanRes.confidence as 'high' | 'medium' | 'low') || (isFrontOfPack ? 'medium' : 'high')
     const suitability = scanRes.suitability as 'safe' | 'caution' | 'unsafe' | 'unknown' | undefined
     const suitabilityNote = typeof scanRes.suitabilityNote === 'string' ? scanRes.suitabilityNote : undefined
     const ingredients = Array.isArray(scanRes.ingredients) ? (scanRes.ingredients as string[]) : undefined
+
+    const resolvedDetectedCategory: ScannedFoodData['detectedCategory'] =
+      detectedCat === 'front_of_pack_no_label' || isFrontOfPack
+        ? 'front_of_pack_no_label'
+        : detectedCat === 'whole_or_human_food'
+          ? 'whole_or_human_food'
+          : 'pet_food_label'
 
     return {
       productName,
       product: productName,
       brand,
-      species,
-      category: 'dry',
+      species: resolvedSpecies,
+      targetSpecies: rawTargetSpecies,
+      category: resolvedCategory,
+      foodType: resolvedCategory,
       calories,
       caloriesPer100g: calories,
       protein,
@@ -334,7 +374,8 @@ export default function ScannerUpload({
       suitabilityNote,
       ingredients,
       isFoodItem: true,
-      detectedCategory: detectedCat === 'whole_or_human_food' ? 'whole_or_human_food' : 'pet_food_label',
+      detectedCategory: resolvedDetectedCategory,
+      hasGuaranteedAnalysis,
       imageUrl,
     }
   }

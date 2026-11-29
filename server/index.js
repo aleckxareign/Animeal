@@ -835,10 +835,19 @@ const SCAN_RESPONSE_SCHEMA = {
     isFoodItem: { type: Type.BOOLEAN },
     detectedCategory: {
       type: Type.STRING,
-      enum: ['pet_food_label', 'whole_or_human_food', 'unrelated_image'],
+      enum: ['pet_food_label', 'front_of_pack_no_label', 'whole_or_human_food', 'unrelated_image'],
     },
+    hasGuaranteedAnalysis: { type: Type.BOOLEAN },
     brand: { type: Type.STRING },
     product: { type: Type.STRING },
+    targetSpecies: {
+      type: Type.STRING,
+      enum: ['dog', 'cat', 'both', 'unknown'],
+    },
+    foodType: {
+      type: Type.STRING,
+      enum: ['dry', 'wet', 'treat', 'raw', 'homemade'],
+    },
     caloriesPer100g: { type: Type.NUMBER, nullable: true },
     crudeProteinPct: { type: Type.NUMBER, nullable: true },
     crudeFatPct: { type: Type.NUMBER, nullable: true },
@@ -854,8 +863,11 @@ const SCAN_RESPONSE_SCHEMA = {
   required: [
     'isFoodItem',
     'detectedCategory',
+    'hasGuaranteedAnalysis',
     'brand',
     'product',
+    'targetSpecies',
+    'foodType',
     'caloriesPer100g',
     'crudeProteinPct',
     'crudeFatPct',
@@ -1072,27 +1084,42 @@ Evaluate suitability specifically for this pet — considering species toxicity,
   const prompt = `You are an expert veterinary nutritionist AI. Analyze this image.
 
 STEP 1 — CLASSIFY THE IMAGE:
-• If this image is pet food packaging, a guaranteed analysis table, or a pet food product:
+• If this image shows pet food packaging WITH a visible, readable Guaranteed Analysis / Nutrition Facts table:
   - isFoodItem: true
   - detectedCategory: "pet_food_label"
-• If this image is human food, whole ingredients (e.g. cooked chicken, carrots, fruits, meat):
+  - hasGuaranteedAnalysis: true
+• If this image shows front-of-pack pet food packaging (front of bag, pouch, or can) where the Guaranteed Analysis / Nutrition Facts table is NOT visible or readable:
+  - isFoodItem: true
+  - detectedCategory: "front_of_pack_no_label"
+  - hasGuaranteedAnalysis: false
+  - Extract ONLY brand, product, targetSpecies ("dog" | "cat" | "both" | "unknown"), foodType ("dry" | "wet" | "treat" | "raw" | "homemade"), and packageWeight (in grams, or null if not visible).
+  - Leave macro percentages as 0 (crudeProteinPct: 0, crudeFatPct: 0, crudeFiberPct: 0, moisturePct: 0) and caloriesPer100g: null — DO NOT guess nutrition facts from memory!
+  - Set price: null (unless a price tag is visible), confidence: "medium", suitability: "unknown", ingredients: [], and suitabilityNote explaining in Taglish to flip the packaging over and scan the back Guaranteed Analysis table.
+• If this image is human food or whole ingredients (e.g. cooked chicken, carrots, fruits, meat):
   - isFoodItem: true
   - detectedCategory: "whole_or_human_food"
+  - hasGuaranteedAnalysis: false
 • If this image is NOT a food item (e.g. person, household object, blank/blurry screen, car, electronics, landscape, or non-food):
   - isFoodItem: false
   - detectedCategory: "unrelated_image"
+  - hasGuaranteedAnalysis: false
   - brand: "N/A"
   - product: "Not a food item"
+  - targetSpecies: "unknown", foodType: "dry"
   - caloriesPer100g: null, crudeProteinPct: null, crudeFatPct: null, crudeFiberPct: null, moisturePct: null, packageWeight: null, price: null
   - confidence: "low"
   - suitability: "unknown"
   - suitabilityNote: "Hindi ito pagkain ng alaga o food product. Mangyaring mag-upload ng malinaw na litrato ng pet food packaging o pagkain."
   - ingredients: []
 
-STEP 2 — IF isFoodItem IS TRUE:
-Extract nutritional values from the packaging or estimate for whole foods (use null if not visible/readable):
+CRITICAL RULE: ONLY set hasGuaranteedAnalysis to true when the Guaranteed Analysis / Nutrition Facts table is actually visible and readable in the image.
+
+STEP 2 — IF isFoodItem IS TRUE AND detectedCategory IS "pet_food_label" OR "whole_or_human_food":
+Extract nutritional values from the visible table (or estimate for whole foods; use null if not visible/readable):
 - brand: string
 - product: string
+- targetSpecies: "dog" | "cat" | "both" | "unknown"
+- foodType: "dry" | "wet" | "treat" | "raw" | "homemade"
 - caloriesPer100g: number in kcal or null
 - crudeProteinPct: crude protein percentage as number or null
 - crudeFatPct: crude fat percentage as number or null
@@ -1104,8 +1131,6 @@ Extract nutritional values from the packaging or estimate for whole foods (use n
 - suitability: "safe" | "caution" | "unsafe" | "unknown"
 - suitabilityNote: one sentence advice in Taglish
 - ingredients: array of string ingredient names (max 10)
-- isFoodItem: true
-- detectedCategory: "pet_food_label" | "whole_or_human_food"
 
 Suitability rating guidelines:
 - "safe": balanced, no toxic ingredients, matches pet profile
