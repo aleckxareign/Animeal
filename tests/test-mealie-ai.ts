@@ -35,8 +35,8 @@ if (!API_KEY) {
   process.exit(1)
 }
 const ai = new GoogleGenAI({ apiKey: API_KEY })
-const CHAT_MODELS = ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
-const VISION_MODELS = ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
+const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
+const VISION_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
 const MODEL = CHAT_MODELS[0]
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label = 'Gemini request'): Promise<T> {
