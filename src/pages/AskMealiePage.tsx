@@ -190,9 +190,10 @@ export default function AskMealiePage() {
       setMessages((prev) => [...prev, userMsg])
       setIsThinking(true)
 
-      // Build chat history for Gemini, excluding the initial welcome message so the first turn is always a user message
+      // Build chat history for Gemini, capped to the last 12 turns and excluding the welcome message
       const chatHistory = messages
         .filter((m) => m.id !== 'welcome-message')
+        .slice(-12)
         .map((m) => ({
           role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
           text: m.content,
@@ -204,18 +205,16 @@ export default function AskMealiePage() {
         setMessages((prev) => [...prev, msg])
       }
 
-      // 1. Try server-side Gemini AI proxy first (keeps API key secure on server) with a 4-second timeout
+      // 1. Try server-side Gemini AI proxy first (keeps API key secure on server) with an abortable 10s timeout
+      const proxyController = new AbortController()
+      const proxyTimeout = window.setTimeout(() => proxyController.abort(), 10000)
       try {
-        const proxyRes = await Promise.race([
-          api.chatGeminiProxy(
-            trimmed,
-            chatHistory,
-            activePet || undefined
-          ),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Backend chat proxy timeout')), 4000)
-          ),
-        ])
+        const proxyRes = await api.chatGeminiProxy(
+          trimmed,
+          chatHistory,
+          activePet || undefined,
+          proxyController.signal
+        )
 
         if (proxyRes?.reply) {
           const isEmergency =
@@ -245,6 +244,8 @@ export default function AskMealiePage() {
         }
       } catch {
         // Fallback to client-side direct or local engine
+      } finally {
+        window.clearTimeout(proxyTimeout)
       }
 
       // 2. Try client-side direct Gemini API fallback

@@ -8,59 +8,47 @@ import {
   ShieldCheck,
   Percent,
 } from 'lucide-react'
-import type { ScannedFoodData } from './ScannerUpload'
 
 type ScanningAnimationProps = {
-  data: ScannedFoodData
   previewUrl?: string
-  onComplete: () => void
   onCancel?: () => void
 }
 
 export default function ScanningAnimation({
-  data,
   previewUrl,
-  onComplete,
   onCancel,
 }: ScanningAnimationProps) {
   const [currentStep, setCurrentStep] = useState<number>(1)
-  const [progress, setProgress] = useState<number>(15)
+  const [progress, setProgress] = useState<number>(18)
 
   useEffect(() => {
-    // Step 1: Detecting product & brand (0ms - 600ms)
+    // Advance visual stages smoothly while Gemini Vision processes the image
     const t1 = setTimeout(() => {
       setCurrentStep(2)
-      setProgress(55)
-    }, 600)
+      setProgress(52)
+    }, 500)
 
-    // Step 2: Extracting guaranteed analysis (600ms - 1200ms)
     const t2 = setTimeout(() => {
       setCurrentStep(3)
-      setProgress(85)
+      setProgress(82)
     }, 1200)
 
-    // Step 3: Calculating nutritional suitability (1200ms - 1750ms)
-    const t3 = setTimeout(() => {
-      setProgress(100)
-    }, 1600)
-
-    const t4 = setTimeout(() => {
-      onComplete()
-    }, 1850)
+    const creep = setInterval(() => {
+      setProgress((prev) => (prev < 94 ? Math.min(94, prev + 2) : prev))
+    }, 400)
 
     return () => {
       clearTimeout(t1)
       clearTimeout(t2)
-      clearTimeout(t3)
-      clearTimeout(t4)
+      clearInterval(creep)
     }
-  }, [onComplete])
+  }, [])
 
   const steps = [
     {
       id: 1,
       label: 'Detecting product & brand...',
-      detail: data.brand ? `Found: ${data.brand}` : 'Locating product brand and title',
+      detail: 'Locating product brand and title',
       icon: Tag,
     },
     {
@@ -103,25 +91,24 @@ export default function ScanningAnimation({
             className="h-full w-full object-cover opacity-80 filter brightness-90"
           />
         ) : (
-          /* Simulated Realistic Label graphic if sample or no photo */
+          /* Fallback label graphic if previewUrl is absent */
           <div className="flex h-full w-full flex-col justify-between bg-gradient-to-br from-[#2a3b32] to-[#12241d] p-6 text-white font-mono select-none">
             <div className="flex items-center justify-between border-b border-white/20 pb-3">
               <div>
                 <span className="text-[10px] tracking-wider uppercase text-emerald-400">
-                  {data.species.toUpperCase()} FORMULA • {data.category.toUpperCase()}
+                  OPTICAL NUTRITION PARSER
                 </span>
                 <p className="text-lg font-bold text-white tracking-wide">
-                  {data.brand || 'PREMIUM PET RECIPE'}
+                  PET FOOD LABEL
                 </p>
               </div>
               <div className="text-right">
-                <span className="rounded bg-card/10 px-2 py-0.5 text-[10px] text-white/80">
-                  NET WT {data.packageWeight ? `${data.packageWeight}g` : '1.5 kg'}
+                <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-white/80">
+                  ANALYZING
                 </span>
               </div>
             </div>
 
-            {/* Simulated Guaranteed Analysis Box */}
             <div className="my-auto rounded-lg bg-black/40 border border-white/20 p-3 text-xs space-y-1.5 backdrop-blur-sm">
               <div className="flex justify-between font-bold text-emerald-300 border-b border-white/10 pb-1">
                 <span>GUARANTEED ANALYSIS</span>
@@ -129,31 +116,25 @@ export default function ScanningAnimation({
               </div>
               <div className="flex justify-between text-white/90">
                 <span>Crude Protein (min)</span>
-                <span className="font-semibold text-emerald-400">{data.protein ?? 22}%</span>
+                <span className="font-semibold text-emerald-400">•••%</span>
               </div>
               <div className="flex justify-between text-white/90">
                 <span>Crude Fat (min)</span>
-                <span className="font-semibold text-emerald-400">{data.fat ?? 10}%</span>
+                <span className="font-semibold text-emerald-400">•••%</span>
               </div>
               <div className="flex justify-between text-white/90">
                 <span>Crude Fiber (max)</span>
-                <span className="font-semibold text-emerald-400">{data.fiber ?? 5}%</span>
+                <span className="font-semibold text-emerald-400">•••%</span>
               </div>
               <div className="flex justify-between text-white/90">
                 <span>Moisture (max)</span>
-                <span className="font-semibold text-emerald-400">{data.moisture ?? 12}%</span>
+                <span className="font-semibold text-emerald-400">•••%</span>
               </div>
-              {data.calories && (
-                <div className="flex justify-between text-white/70 pt-1 border-t border-white/10 text-[11px]">
-                  <span>Calorie Content (calc)</span>
-                  <span>{data.calories} kcal/100g</span>
-                </div>
-              )}
             </div>
 
             <div className="flex items-center justify-between text-[11px] text-white/60">
-              <span>BARCODE 480001293847</span>
-              <span>BATCH #PH-2026-X</span>
+              <span>GEMINI VISION AI</span>
+              <span>REAL-TIME EXTRACTION</span>
             </div>
           </div>
         )}
@@ -178,21 +159,21 @@ export default function ScanningAnimation({
           }}
         />
 
-        {/* Floating Simulated OCR Detection Badges */}
+        {/* Floating Live Detection Status Badges */}
         <div className="pointer-events-none absolute top-4 left-4 right-4 flex flex-wrap gap-2 text-[11px]">
           {currentStep >= 1 && (
             <span className="animate-scale-in rounded-full bg-emerald-500/80 px-2.5 py-0.5 font-medium text-white shadow-sm backdrop-blur-sm flex items-center gap-1">
-              <Zap className="h-3 w-3" /> Brand: {data.brand || 'Detected'}
+              <Zap className="h-3 w-3" /> Scanning label…
             </span>
           )}
           {currentStep >= 2 && (
             <span className="animate-scale-in rounded-full bg-emerald-500/80 px-2.5 py-0.5 font-medium text-white shadow-sm backdrop-blur-sm flex items-center gap-1">
-              <CheckCircle2 className="h-3 w-3" /> Protein: {data.protein}%
+              <CheckCircle2 className="h-3 w-3" /> Reading nutrients…
             </span>
           )}
-          {currentStep >= 2 && data.calories && (
+          {currentStep >= 3 && (
             <span className="animate-scale-in rounded-full bg-emerald-500/80 px-2.5 py-0.5 font-medium text-white shadow-sm backdrop-blur-sm flex items-center gap-1">
-              <CheckCircle2 className="h-3 w-3" /> {data.calories} kcal/100g
+              <CheckCircle2 className="h-3 w-3" /> Checking pet safety…
             </span>
           )}
         </div>
@@ -248,28 +229,18 @@ export default function ScanningAnimation({
         })}
       </div>
 
-      {/* Actions: Skip or Cancel */}
-      <div className="flex items-center justify-between pt-2">
-        {onCancel ? (
+      {/* Action: Cancel */}
+      {onCancel && (
+        <div className="flex items-center justify-start pt-2">
           <button
             type="button"
             onClick={onCancel}
-            className="text-xs font-semibold text-foreground/60 hover:text-destructive transition"
+            className="text-xs font-semibold text-foreground/60 hover:text-destructive transition cursor-pointer"
           >
             Cancel Scan
           </button>
-        ) : (
-          <div />
-        )}
-        <button
-          type="button"
-          onClick={onComplete}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-accent hover:underline"
-        >
-          <span>Skip to results</span>
-          <span>→</span>
-        </button>
-      </div>
+        </div>
+      )}
 
       {/* Laser Keyframe Style */}
       <style>{`

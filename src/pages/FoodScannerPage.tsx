@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ScanLine,
@@ -36,35 +36,75 @@ export default function FoodScannerPage() {
   const [scannedData, setScannedData] = useState<ScannedFoodData | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | undefined>(undefined)
   const [isSavedToLibrary, setIsSavedToLibrary] = useState<boolean>(false)
+  const [scanError, setScanError] = useState<string | null>(null)
+  const abortControllerRef = useRef<AbortController | null>(null)
+  const activeScanIdRef = useRef(0)
 
-  // Start scanning
-  const handleStartScan = (data: ScannedFoodData, url?: string) => {
-    // If activePet exists, adapt default species to activePet species
+  // Abort any in-flight scan request on unmount
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort()
+    }
+  }, [])
+
+  // Begin scanning immediately while Gemini Vision runs in the background
+  const handleScanBegin = (url: string, controller: AbortController): number => {
+    abortControllerRef.current?.abort()
+    activeScanIdRef.current += 1
+    abortControllerRef.current = controller
+    setScanError(null)
+    setPreviewUrl(url)
+    setScannedData(null)
+    setIsSavedToLibrary(false)
+    setMode('scanning')
+    return activeScanIdRef.current
+  }
+
+  // Gemini Vision returned parsed label data
+  const handleScanSuccess = (data: ScannedFoodData, url?: string) => {
+    abortControllerRef.current = null
     const adaptedData: ScannedFoodData = {
       ...data,
       species: activePet ? activePet.species : data.species,
     }
     setScannedData(adaptedData)
-    setPreviewUrl(url)
-    setIsSavedToLibrary(false)
-    setMode('scanning')
-  }
-
-  // Scanning animation complete
-  const handleScanComplete = () => {
+    if (url) setPreviewUrl(url)
     setMode('results')
     addToast('Food label analyzed successfully!', 'success')
   }
 
+  // Gemini Vision failed or returned empty
+  const handleScanError = (errorMessage: string) => {
+    abortControllerRef.current = null
+    setScanError(errorMessage)
+    setMode('upload')
+    addToast(errorMessage, 'error')
+  }
+
+  // Update preview/imageUrl when background Supabase upload completes
+  const handleImageUploaded = (cloudUrl: string, scanId: number) => {
+    if (scanId !== activeScanIdRef.current) return
+    setPreviewUrl(cloudUrl)
+    setScannedData((prev) => (prev ? { ...prev, imageUrl: cloudUrl } : prev))
+  }
+
   // Cancel scanning
   const handleCancelScan = () => {
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = null
+    activeScanIdRef.current += 1
     setMode('upload')
+    addToast('Scan cancelled', 'info')
   }
 
   // Reset to scan another label
   const handleReset = () => {
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = null
+    activeScanIdRef.current += 1
     setScannedData(null)
     setPreviewUrl(undefined)
+    setScanError(null)
     setIsSavedToLibrary(false)
     setMode('upload')
   }
@@ -210,17 +250,22 @@ export default function FoodScannerPage() {
         {/* MODE 1: Upload View */}
         {mode === 'upload' && (
           <div className="animate-fade-in">
-            <ScannerUpload onStartScan={handleStartScan} activePet={activePet} />
+            <ScannerUpload
+              onScanBegin={handleScanBegin}
+              onScanSuccess={handleScanSuccess}
+              onScanError={handleScanError}
+              onImageUploaded={handleImageUploaded}
+              activePet={activePet}
+              externalError={scanError}
+            />
           </div>
         )}
 
-        {/* MODE 2: Scanning View */}
-        {mode === 'scanning' && scannedData && (
+        {/* MODE 2: Scanning View (active while Gemini Vision processes the image) */}
+        {mode === 'scanning' && (
           <div className="animate-fade-in py-8">
             <ScanningAnimation
-              data={scannedData}
               previewUrl={previewUrl}
-              onComplete={handleScanComplete}
               onCancel={handleCancelScan}
             />
           </div>

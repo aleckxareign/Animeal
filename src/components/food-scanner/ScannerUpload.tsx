@@ -11,7 +11,6 @@ import {
   X,
   RefreshCw,
   AlertCircle,
-  Loader2,
 } from 'lucide-react'
 import type { Species, FoodCategory, ScanResult, Pet } from '../../types'
 import { api } from '../../services/api'
@@ -27,11 +26,22 @@ export type ScannedFoodData = ScanResult & {
 }
 
 type ScannerUploadProps = {
-  onStartScan: (data: ScannedFoodData, previewUrl?: string) => void
+  onScanBegin: (previewUrl: string, abortController: AbortController) => number
+  onScanSuccess: (data: ScannedFoodData, previewUrl?: string) => void
+  onScanError: (errorMessage: string) => void
+  onImageUploaded?: (cloudUrl: string, scanId: number) => void
   activePet?: Pet | null
+  externalError?: string | null
 }
 
-export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadProps) {
+export default function ScannerUpload({
+  onScanBegin,
+  onScanSuccess,
+  onScanError,
+  onImageUploaded,
+  activePet,
+  externalError,
+}: ScannerUploadProps) {
   const [isDragging, setIsDragging] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [isCameraOpen, setIsCameraOpen] = useState(false)
@@ -161,12 +171,12 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
     }
   }
 
-  // Helper to resize/compress images on an HTML <canvas> (max width 1024px, JPEG quality 0.8)
+  // Helper to resize/compress images on an HTML <canvas> (clamps longest side to 1024px, JPEG quality 0.78)
   const compressImage = (
     file: File | Blob,
-    maxWidth = 1024,
-    quality = 0.8
-  ): Promise<{ base64: string; mimeType: string; dataUrl: string }> => {
+    maxDimension = 1024,
+    quality = 0.78
+  ): Promise<{ base64: string; mimeType: string; dataUrl: string; blob: Blob }> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
       reader.onerror = () => reject(new Error('Failed to read image file.'))
@@ -176,10 +186,12 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
         img.onload = () => {
           let width = img.width
           let height = img.height
+          const maxSide = Math.max(width, height)
 
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width)
-            width = maxWidth
+          if (maxSide > maxDimension) {
+            const scale = maxDimension / maxSide
+            width = Math.round(width * scale)
+            height = Math.round(height * scale)
           }
 
           const canvas = document.createElement('canvas')
@@ -196,7 +208,18 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
           const mimeType = 'image/jpeg'
           const dataUrl = canvas.toDataURL(mimeType, quality)
           const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, '')
-          resolve({ base64, mimeType, dataUrl })
+          canvas.toBlob(
+            (compressedBlob) => {
+              resolve({
+                base64,
+                mimeType,
+                dataUrl,
+                blob: compressedBlob || file,
+              })
+            },
+            mimeType,
+            quality
+          )
         }
         img.src = e.target?.result as string
       }
@@ -327,12 +350,26 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
     setUploadError(null)
     setIsAnalyzing(true)
 
-    try {
-      // Compress/resize on canvas (max width 1024px, JPEG quality 0.8) for fast 1-2s vision scans
-      const { base64, mimeType, dataUrl } = await compressImage(file, 1024, 0.8)
+    let scanStarted = false
+    let abortController: AbortController | null = null
 
-      // Upload to Supabase Storage in parallel if configured
-      const storageUrlPromise = supabaseStorage.uploadImage(file, 'food-labels', 'scans').catch(() => null)
+    try {
+      // Compress/resize on canvas (longest side 1024px, JPEG quality 0.78) before scanning
+      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 1024, 0.78)
+
+      abortController = new AbortController()
+      const scanId = onScanBegin(dataUrl, abortController)
+      scanStarted = true
+
+      // Upload compressed image to Supabase Storage in the background (never blocks results)
+      void supabaseStorage
+        .uploadImage(blob, 'food-labels', 'scans')
+        .then((cloudUrl) => {
+          if (!abortController?.signal.aborted && cloudUrl && /^https?:\/\//.test(cloudUrl)) {
+            onImageUploaded?.(cloudUrl, scanId)
+          }
+        })
+        .catch(() => {})
 
       const petSpecies = activePet?.species || 'dog'
       const fallbackName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ') || 'Scanned Food'
@@ -341,16 +378,22 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
 
       // 1. Try real server-side Gemini AI vision extraction proxy first
       try {
-        const proxyRes = await api.scanLabelProxy(base64, mimeType, activePet || undefined)
+        const proxyRes = await api.scanLabelProxy(
+          base64,
+          mimeType,
+          activePet || undefined,
+          abortController.signal
+        )
         if (proxyRes && (proxyRes.brand || proxyRes.product || proxyRes.productName || proxyRes.isFoodItem !== undefined)) {
           scanRes = proxyRes as Partial<ScanResult>
         }
       } catch (proxyErr) {
+        if (abortController.signal.aborted) return
         console.warn('Server-side scan proxy failed, attempting client-side fallback:', proxyErr)
       }
 
       // 2. Client-side scanLabel fallback if server proxy fails or returned empty
-      if (!scanRes) {
+      if (!scanRes && !abortController.signal.aborted) {
         try {
           const petProfile = activePet
             ? {
@@ -368,33 +411,34 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
               }
             : null
 
-          scanRes = await scanLabel(base64, mimeType, petProfile)
+          scanRes = await scanLabel(base64, mimeType, petProfile, abortController.signal)
         } catch (clientErr) {
+          if (abortController.signal.aborted) return
           console.warn('Client-side scanLabel fallback failed:', clientErr)
         }
       }
 
+      if (abortController.signal.aborted) return
+
       // 3. If both server proxy and client direct scan failed, report a real error (no mock/fake data!)
       if (!scanRes) {
-        const errorMsg = 'Could not analyze food label. Please ensure the image is clear and well-lit, or try again.'
-        setUploadError(errorMsg)
-        addToast(errorMsg, 'error')
-        setIsAnalyzing(false)
+        onScanError('Could not analyze food label. Please ensure the image is clear and well-lit, or try again.')
         return
       }
 
-      const cloudUrl = await storageUrlPromise
-      const finalUrl = cloudUrl || dataUrl
-
-      const mappedData = mapScanResultToScannedData(scanRes, fallbackName, finalUrl, petSpecies)
-      setIsAnalyzing(false)
-      onStartScan(mappedData, finalUrl)
+      const mappedData = mapScanResultToScannedData(scanRes, fallbackName, dataUrl, petSpecies)
+      onScanSuccess(mappedData, dataUrl)
     } catch (err: unknown) {
+      if (abortController?.signal.aborted) return
       console.error('Processing image error:', err)
       const errorMsg = err instanceof Error ? err.message : 'Failed to process image.'
-      setUploadError(errorMsg)
-      addToast(errorMsg, 'error')
-      setIsAnalyzing(false)
+      if (scanStarted) {
+        onScanError(errorMsg)
+      } else {
+        setUploadError(errorMsg)
+        addToast(errorMsg, 'error')
+        setIsAnalyzing(false)
+      }
     }
   }
 
@@ -442,20 +486,10 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
         </p>
       </div>
 
-      {isAnalyzing && (
-        <div className="animate-fade-in flex items-center justify-center gap-3 rounded-2xl border border-brand-sage/30 bg-brand-sage/10 p-5 text-sm text-foreground shadow-sm">
-          <Loader2 className="h-6 w-6 animate-spin text-brand-accent shrink-0" />
-          <div>
-            <p className="font-bold text-base">Analyzing packaging with Gemini Vision AI...</p>
-            <p className="text-xs text-foreground/70">Extracting guaranteed analysis & suitability (~1–2s)</p>
-          </div>
-        </div>
-      )}
-
-      {uploadError && (
+      {(uploadError || externalError) && (
         <div className="animate-fade-in flex items-center gap-3 rounded-xl border border-brand-alert/20 bg-brand-alert/10 p-4 text-sm text-destructive">
           <AlertTriangle className="h-5 w-5 shrink-0" />
-          <span className="font-medium">{uploadError}</span>
+          <span className="font-medium">{uploadError || externalError}</span>
         </div>
       )}
 

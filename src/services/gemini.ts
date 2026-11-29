@@ -9,11 +9,12 @@
  * read from the VITE_GEMINI_API_KEY env-var (set in .env).
  */
 
-import { GoogleGenAI, Type } from '@google/genai'
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai'
 import type { GeminiChatMessage as ChatMessage, PetProfile, ScanResult } from '../types'
 
 // ─── Client singleton ──────────────────────────────────────────
 const API_KEY = import.meta.env.VITE_GEMINI_API_KEY as string | undefined
+let cachedClient: GoogleGenAI | null = null
 
 function getClient(): GoogleGenAI {
   if (!API_KEY) {
@@ -21,22 +22,42 @@ function getClient(): GoogleGenAI {
       'VITE_GEMINI_API_KEY is not set. Copy .env.example → .env and add your key.',
     )
   }
-  return new GoogleGenAI({ apiKey: API_KEY })
+  if (!cachedClient) {
+    cachedClient = new GoogleGenAI({ apiKey: API_KEY })
+  }
+  return cachedClient
 }
 
 // ─── Model config ──────────────────────────────────────────────
 const CHAT_MODELS = [
-  'gemini-flash-latest',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
 ]
 const VISION_MODELS = [
-  'gemini-flash-latest',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
 ]
+
+function withTimeout<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Request aborted', 'AbortError'))
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
+  const guard = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Gemini request timed out after ${ms}ms`)), ms)
+    if (signal) {
+      onAbort = () => reject(new DOMException('Request aborted', 'AbortError'))
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+  })
+  return Promise.race([promise, guard]).finally(() => {
+    if (timer) clearTimeout(timer)
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+  })
+}
 
 // ─── System prompt (Ask Mealie) ────────────────────────────────
 function buildChatSystemPrompt(pet?: PetProfile): string {
@@ -76,13 +97,15 @@ export async function askMealie(
   history: ChatMessage[],
   userMessage: string,
   pet?: PetProfile,
+  signal?: AbortSignal,
 ): Promise<string> {
   const ai = getClient()
 
   // Multiturn requests must begin with a user turn in the Gemini API
+  const recentHistory = history.slice(-12)
   const userFirstHistory: Array<{ role: 'user' | 'model'; parts: [{ text: string }] }> = []
   let seenUser = false
-  for (const m of history) {
+  for (const m of recentHistory) {
     const isUser = m.role === 'user'
     if (isUser) seenUser = true
     if (seenUser) {
@@ -107,24 +130,31 @@ export async function askMealie(
     temperature: 0.7,
     topP: 0.9,
     maxOutputTokens: 600,
-    thinkingConfig: { thinkingBudget: 0 },
+    thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
 
   let lastError: unknown = null
   for (const model of CHAT_MODELS) {
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents,
-        config,
-      })
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents,
+          config,
+        }),
+        7000,
+        signal,
+      )
 
       if (response.text) {
         return response.text
       }
     } catch (err: unknown) {
+      if (signal?.aborted) {
+        throw err
+      }
       lastError = err
-      // If overloaded, 404, or 503, try next candidate model
+      // If overloaded, timed out, or unavailable, try next candidate model
       continue
     }
   }
@@ -181,6 +211,7 @@ export async function scanLabel(
   imageBase64: string,
   mimeType: string,
   pet?: PetProfile | null,
+  signal?: AbortSignal,
 ): Promise<ScanResult> {
   const ai = getClient()
 
@@ -221,8 +252,8 @@ export async function scanLabel(
       ],
     },
     temperature: 0.2,
-    maxOutputTokens: 1024,
-    thinkingConfig: { thinkingBudget: 0 },
+    maxOutputTokens: 768,
+    thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
 
   const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '')
@@ -244,15 +275,22 @@ export async function scanLabel(
 
   for (const model of VISION_MODELS) {
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents,
-        config,
-      })
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents,
+          config,
+        }),
+        10000,
+        signal,
+      )
 
       const text = response.text ?? '{}'
       return JSON.parse(text) as ScanResult
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err
+      }
       continue
     }
   }

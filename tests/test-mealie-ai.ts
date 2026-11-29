@@ -13,7 +13,7 @@
  */
 
 import 'dotenv/config'
-import { GoogleGenAI, Type } from '@google/genai'
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai'
 import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
@@ -35,7 +35,21 @@ if (!API_KEY) {
   process.exit(1)
 }
 const ai = new GoogleGenAI({ apiKey: API_KEY })
-const MODEL = 'gemini-flash-latest'
+const CHAT_MODELS = ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
+const VISION_MODELS = ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
+const MODEL = CHAT_MODELS[0]
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label = 'Gemini request'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
 
 type PetProfile = {
   name: string
@@ -89,17 +103,20 @@ let failed = 0
 
 async function test(name: string, fn: () => Promise<boolean>) {
   process.stdout.write(`  ${dim('⏳')} ${name} … `)
+  const t0 = Date.now()
   try {
     const ok = await fn()
+    const dt = Date.now() - t0
     if (ok) {
-      console.log(green('PASS ✓'))
+      console.log(green(`PASS ✓ (${dt}ms)`))
       passed++
     } else {
-      console.log(red('FAIL ✗'))
+      console.log(red(`FAIL ✗ (${dt}ms)`))
       failed++
     }
   } catch (err) {
-    console.log(red(`ERROR ✗ — ${err instanceof Error ? err.message : err}`))
+    const dt = Date.now() - t0
+    console.log(red(`ERROR ✗ (${dt}ms) — ${err instanceof Error ? err.message : err}`))
     failed++
   }
 }
@@ -118,21 +135,25 @@ const DEFAULT_PET: PetProfile = {
 
 // ─── Chat helper ───────────────────────────────────────────────
 async function chat(userMessage: string, pet: PetProfile | null = DEFAULT_PET): Promise<string> {
-  const modelsToTry = [MODEL, 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash']
-  for (const m of modelsToTry) {
+  for (const m of CHAT_MODELS) {
     try {
-      const response = await ai.models.generateContent({
-        model: m,
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-        config: {
-          systemInstruction: buildChatSystemPrompt(pet),
-          temperature: 0.3, // low temp for more deterministic guardrail tests
-          maxOutputTokens: 512,
-        },
-      })
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: m,
+          contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+          config: {
+            systemInstruction: buildChatSystemPrompt(pet ?? undefined),
+            temperature: 0.3, // low temp for more deterministic guardrail tests
+            maxOutputTokens: 512,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          },
+        }),
+        7000,
+        m,
+      )
       return response.text ?? ''
     } catch (err: unknown) {
-      if (m === modelsToTry[modelsToTry.length - 1]) throw err
+      if (m === CHAT_MODELS[CHAT_MODELS.length - 1]) throw err
     }
   }
   return ''
@@ -199,32 +220,36 @@ async function scanBase64(
   mimeType = 'image/png',
   pet?: PetProfile | null,
 ): Promise<Record<string, unknown>> {
-  const modelsToTry = [MODEL, 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash']
-  for (const m of modelsToTry) {
+  for (const m of VISION_MODELS) {
     try {
-      const response = await ai.models.generateContent({
-        model: m,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { inlineData: { mimeType, data: base64 } },
-              { text: buildScanPrompt(pet) },
-            ],
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: m,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType, data: base64 } },
+                { text: buildScanPrompt(pet) },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: SCAN_RESPONSE_SCHEMA,
+            temperature: 0.2,
+            maxOutputTokens: 768,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           },
-        ],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: SCAN_RESPONSE_SCHEMA,
-          temperature: 0.2,
-          maxOutputTokens: 1024,
-        },
-      })
+        }),
+        10000,
+        m,
+      )
 
       const text = response.text ?? '{}'
       return JSON.parse(text)
     } catch (err: unknown) {
-      if (m === modelsToTry[modelsToTry.length - 1]) throw err
+      if (m === VISION_MODELS[VISION_MODELS.length - 1]) throw err
     }
   }
   return {}

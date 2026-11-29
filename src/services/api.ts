@@ -24,6 +24,11 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
     throw new Error(errorBody.error || `HTTP ${res.status}`)
   }
 
+  const contentType = res.headers.get('content-type') || ''
+  if (!contentType.includes('application/json')) {
+    throw new Error('Unexpected non-JSON API response')
+  }
+
   return res.json()
 }
 
@@ -152,7 +157,8 @@ export const api = {
   chatGeminiProxy: (
     message: string,
     history?: { role: string; text?: string; content?: string }[],
-    pet?: Partial<Pet>
+    pet?: Partial<Pet>,
+    signal?: AbortSignal
   ) =>
     request<{
       reply: string
@@ -161,12 +167,19 @@ export const api = {
     }>('/ai/chat', {
       method: 'POST',
       body: JSON.stringify({ message, history, pet }),
+      signal,
     }),
 
   // Server-side Gemini Multimodal Scanner Proxy
-  scanLabelProxy: (imageBase64: string, mimeType = 'image/jpeg', pet?: Partial<Pet>) =>
+  scanLabelProxy: (
+    imageBase64: string,
+    mimeType = 'image/jpeg',
+    pet?: Partial<Pet>,
+    signal?: AbortSignal
+  ) =>
     request<Record<string, unknown>>('/ai/scan', {
       method: 'POST',
       body: JSON.stringify({ imageBase64, mimeType, pet: pet || null }),
+      signal,
     }),
 }

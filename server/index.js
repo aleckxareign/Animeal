@@ -4,7 +4,7 @@ import cors from 'cors'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { GoogleGenAI } from '@google/genai'
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai'
 import helmet from 'helmet'
 import rateLimit from 'express-rate-limit'
 
@@ -804,10 +804,68 @@ app.post('/api/mealie/chat', (req, res) => {
 
 // ── 7. SERVER-SIDE GEMINI AI PROXY ──
 const GEMINI_KEY = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY
+let cachedGeminiClient = null
 
 function getGeminiClient() {
   if (!GEMINI_KEY) return null
-  return new GoogleGenAI({ apiKey: GEMINI_KEY })
+  if (!cachedGeminiClient) {
+    cachedGeminiClient = new GoogleGenAI({ apiKey: GEMINI_KEY })
+  }
+  return cachedGeminiClient
+}
+
+const CHAT_MODELS = ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
+const VISION_MODELS = ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
+
+function withTimeout(promise, ms, label = 'Gemini request') {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+const SCAN_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    isFoodItem: { type: Type.BOOLEAN },
+    detectedCategory: {
+      type: Type.STRING,
+      enum: ['pet_food_label', 'whole_or_human_food', 'unrelated_image'],
+    },
+    brand: { type: Type.STRING },
+    product: { type: Type.STRING },
+    caloriesPer100g: { type: Type.NUMBER, nullable: true },
+    crudeProteinPct: { type: Type.NUMBER, nullable: true },
+    crudeFatPct: { type: Type.NUMBER, nullable: true },
+    crudeFiberPct: { type: Type.NUMBER, nullable: true },
+    moisturePct: { type: Type.NUMBER, nullable: true },
+    packageWeight: { type: Type.NUMBER, nullable: true },
+    price: { type: Type.NUMBER, nullable: true },
+    confidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
+    suitability: { type: Type.STRING, enum: ['safe', 'caution', 'unsafe', 'unknown'] },
+    suitabilityNote: { type: Type.STRING },
+    ingredients: { type: Type.ARRAY, items: { type: Type.STRING } },
+  },
+  required: [
+    'isFoodItem',
+    'detectedCategory',
+    'brand',
+    'product',
+    'caloriesPer100g',
+    'crudeProteinPct',
+    'crudeFatPct',
+    'crudeFiberPct',
+    'moisturePct',
+    'packageWeight',
+    'price',
+    'confidence',
+    'suitability',
+    'suitabilityNote',
+    'ingredients',
+  ],
 }
 
 function buildServerMealiePrompt(pet) {
@@ -859,9 +917,10 @@ app.post('/api/ai/chat', async (req, res) => {
   }
 
   // Multiturn requests must begin with a user turn in the Gemini API
+  const recentHistory = Array.isArray(history) ? history.slice(-12) : []
   const userFirstHistory = []
   let seenUser = false
-  for (const m of history) {
+  for (const m of recentHistory) {
     const isUser = m.role === 'user'
     if (isUser) seenUser = true
     if (seenUser) {
@@ -885,24 +944,21 @@ app.post('/api/ai/chat', async (req, res) => {
     temperature: 0.7,
     topP: 0.9,
     maxOutputTokens: 600,
-    thinkingConfig: { thinkingBudget: 0 },
+    thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
 
-  const candidateModels = [
-    'gemini-flash-latest',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-3.1-flash-lite',
-  ]
-
   let lastErr = null
-  for (const model of candidateModels) {
+  for (const model of CHAT_MODELS) {
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents,
-        config,
-      })
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents,
+          config,
+        }),
+        7000,
+        model
+      )
 
       if (response.text) {
         return res.json({ reply: response.text, role: 'mealie', timestamp: new Date().toISOString() })
@@ -971,27 +1027,22 @@ STEP 1 — CLASSIFY THE IMAGE:
   - isFoodItem: false
   - detectedCategory: "unrelated_image"
   - brand: "N/A"
-  - productName: "Not a food item"
-  - caloriesPer100g: null, protein: null, fat: null, fiber: null, moisture: null, packageWeight: null, price: null
+  - product: "Not a food item"
+  - caloriesPer100g: null, crudeProteinPct: null, crudeFatPct: null, crudeFiberPct: null, moisturePct: null, packageWeight: null, price: null
   - confidence: "low"
   - suitability: "unknown"
   - suitabilityNote: "Hindi ito pagkain ng alaga o food product. Mangyaring mag-upload ng malinaw na litrato ng pet food packaging o pagkain."
   - ingredients: []
 
 STEP 2 — IF isFoodItem IS TRUE:
-Extract the guaranteed analysis and details into a valid raw JSON object:
+Extract nutritional values from the packaging or estimate for whole foods (use null if not visible/readable):
 - brand: string
 - product: string
-- productName: string
 - caloriesPer100g: number in kcal or null
 - crudeProteinPct: crude protein percentage as number or null
 - crudeFatPct: crude fat percentage as number or null
 - crudeFiberPct: crude fiber percentage as number or null
 - moisturePct: moisture percentage as number or null
-- protein: crude protein percentage as number or null
-- fat: crude fat percentage as number or null
-- fiber: crude fiber percentage as number or null
-- moisture: moisture percentage as number or null
 - packageWeight: weight in grams as number or null
 - price: price in PHP or null
 - confidence: "high" | "medium" | "low"
@@ -1030,37 +1081,35 @@ Return ONLY a valid JSON object (no markdown, no backticks, no code fence).`
 
     const config = {
       responseMimeType: 'application/json',
-      thinkingConfig: { thinkingBudget: 0 },
+      responseSchema: SCAN_RESPONSE_SCHEMA,
+      temperature: 0.2,
+      maxOutputTokens: 768,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     }
 
-    let response
-    try {
-      response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents,
-        config,
-      })
-    } catch (modelErr) {
-      if (
-        modelErr.status === 503 ||
-        modelErr.message?.includes('503') ||
-        modelErr.message?.includes('capacity') ||
-        modelErr.message?.includes('overloaded') ||
-        modelErr.message?.includes('RESOURCE_EXHAUSTED')
-      ) {
-        response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash-lite',
-          contents,
-          config,
-        })
-      } else {
-        throw modelErr
+    let lastErr = null
+    for (const model of VISION_MODELS) {
+      try {
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents,
+            config,
+          }),
+          10000,
+          model
+        )
+
+        const text = response.text || '{}'
+        const parsed = JSON.parse(text)
+        return res.json(parsed)
+      } catch (modelErr) {
+        lastErr = modelErr
+        continue
       }
     }
 
-    const text = response.text || '{}'
-    const parsed = JSON.parse(text)
-    res.json(parsed)
+    throw lastErr || new Error('All Gemini vision models unavailable')
   } catch (err) {
     console.error('Server Gemini scan error:', err)
     res.status(500).json({ error: err.message || 'Failed to scan image with Gemini' })
