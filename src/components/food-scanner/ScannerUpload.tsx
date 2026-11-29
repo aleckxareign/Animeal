@@ -171,11 +171,11 @@ export default function ScannerUpload({
     }
   }
 
-  // Helper to resize/compress images on an HTML <canvas> (clamps longest side to 1024px, JPEG quality 0.78)
+  // Helper to resize/compress images on an HTML <canvas> (maxWidth / longest side 768px, JPEG quality 0.7 -> ~60-120 KB)
   const compressImage = (
     file: File | Blob,
-    maxDimension = 1024,
-    quality = 0.78
+    maxWidth = 768,
+    quality = 0.7
   ): Promise<{ base64: string; mimeType: string; dataUrl: string; blob: Blob }> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
@@ -188,8 +188,8 @@ export default function ScannerUpload({
           let height = img.height
           const maxSide = Math.max(width, height)
 
-          if (maxSide > maxDimension) {
-            const scale = maxDimension / maxSide
+          if (maxSide > maxWidth) {
+            const scale = maxWidth / maxSide
             width = Math.round(width * scale)
             height = Math.round(height * scale)
           }
@@ -208,18 +208,21 @@ export default function ScannerUpload({
           const mimeType = 'image/jpeg'
           const dataUrl = canvas.toDataURL(mimeType, quality)
           const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, '')
-          canvas.toBlob(
-            (compressedBlob) => {
-              resolve({
-                base64,
-                mimeType,
-                dataUrl,
-                blob: compressedBlob || file,
-              })
-            },
+
+          // Build Blob directly from base64 (avoids a second synchronous JPEG encode via canvas.toBlob)
+          const binary = atob(base64)
+          const bytes = new Uint8Array(binary.length)
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i)
+          }
+          const compressedBlob = new Blob([bytes], { type: mimeType })
+
+          resolve({
+            base64,
             mimeType,
-            quality
-          )
+            dataUrl,
+            blob: compressedBlob,
+          })
         }
         img.src = e.target?.result as string
       }
@@ -354,8 +357,8 @@ export default function ScannerUpload({
     let abortController: AbortController | null = null
 
     try {
-      // Compress/resize on canvas (longest side 1024px, JPEG quality 0.78) before scanning
-      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 1024, 0.78)
+      // Compress/resize on canvas (maxWidth 768px, JPEG quality 0.7 -> ~60-120 KB) before scanning
+      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 768, 0.7)
 
       abortController = new AbortController()
       const scanId = onScanBegin(dataUrl, abortController)

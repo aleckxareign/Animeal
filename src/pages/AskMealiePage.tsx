@@ -13,7 +13,7 @@ import TypingIndicator from '../components/ask-mealie/TypingIndicator'
 import QuickChips from '../components/ask-mealie/QuickChips'
 import ChatInput from '../components/ask-mealie/ChatInput'
 import { generateMealieAnswer } from '../components/ask-mealie/mealie-assistant'
-import { askMealie } from '../services/gemini'
+import { askMealieStream } from '../services/gemini'
 import { api } from '../services/api'
 import type { ChatAction, Pet } from '../types'
 import { generateId, loadFromStorage, saveToStorage } from '../utils/storage'
@@ -72,10 +72,19 @@ export default function AskMealiePage() {
   })
 
   const [isThinking, setIsThinking] = useState(false)
+  const [isStreaming, setIsStreaming] = useState(false)
   const messagesContainerRef = useRef<HTMLDivElement>(null)
   const latestMessageIdRef = useRef<string | null>(null)
   const isInitialLoadRef = useRef(true)
+  const activeStreamAbortRef = useRef<AbortController | null>(null)
   const prevPetIdRef = useRef<string | null | undefined>(activePet?.id ?? (pets.length === 0 ? 'no-pet' : null))
+
+  // Abort any in-flight chat stream on unmount
+  useEffect(() => {
+    return () => {
+      activeStreamAbortRef.current?.abort()
+    }
+  }, [])
 
   // Switch chat history when active pet changes
   useEffect(() => {
@@ -105,15 +114,16 @@ export default function AskMealiePage() {
     }
   }, [user?.id, activePet?.id])
 
-  // Persist messages to LocalStorage & Supabase Cloud per active pet
+  // Persist messages to LocalStorage & Supabase Cloud per active pet (skip mid-stream writes)
   useEffect(() => {
+    if (isThinking) return
     const threadKey = activePet?.id || 'no-pet'
     const storageKey = getChatStorageKey(threadKey === 'no-pet' ? null : threadKey)
     saveToStorage(storageKey, messages)
     if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id' && messages.length > 1) {
       supabaseDb.saveChatConversation(user.id, messages, activePet?.id).catch(() => {})
     }
-  }, [messages, user?.id, activePet?.id])
+  }, [messages, isThinking, user?.id, activePet?.id])
 
   // Smart container-only scroll management (prevents window jumping and ensures response is visible)
   useEffect(() => {
@@ -127,11 +137,11 @@ export default function AskMealiePage() {
       return
     }
 
-    // While thinking (user sent a prompt): scroll to bottom to show typing indicator
+    // While thinking/streaming: keep the latest streamed text in view without animation jitter
     if (isThinking) {
       container.scrollTo({
         top: container.scrollHeight,
-        behavior: 'smooth',
+        behavior: isStreaming ? 'auto' : 'smooth',
       })
       return
     }
@@ -153,7 +163,7 @@ export default function AskMealiePage() {
       }
       latestMessageIdRef.current = null
     }
-  }, [messages, isThinking])
+  }, [messages, isThinking, isStreaming])
 
   // Handle switching pet: update context and show friendly toast
   const handleSelectPet = (petId: string) => {
@@ -189,6 +199,7 @@ export default function AskMealiePage() {
 
       setMessages((prev) => [...prev, userMsg])
       setIsThinking(true)
+      setIsStreaming(false)
 
       // Build chat history for Gemini, capped to the last 12 turns and excluding the welcome message
       const chatHistory = messages
@@ -205,51 +216,124 @@ export default function AskMealiePage() {
         setMessages((prev) => [...prev, msg])
       }
 
-      // 1. Try server-side Gemini AI proxy first (keeps API key secure on server) with an abortable 10s timeout
+      const buildMealieMeta = (fullText: string) => {
+        const lower = fullText.toLowerCase()
+        const isEmergency =
+          lower.includes('emergency') || lower.includes('poison') || lower.includes('paws')
+        return {
+          severity: (isEmergency ? 'emergency' : 'info') as 'emergency' | 'info',
+          actions: (isEmergency
+            ? [
+                { label: '🚨 Find 24/7 Vet Clinic', type: 'link', value: '/#nearby-vets' },
+                { label: '📞 Call PAWS Hotline: (02) 8475-1688', type: 'link', value: 'tel:0284751688' },
+              ]
+            : [
+                { label: '🍲 Meal Tracker', type: 'link', value: '/meal-tracker' },
+                { label: '📖 Food Library', type: 'link', value: '/food-library' },
+              ]) as ChatAction[],
+        }
+      }
+
+      // Helper to stream chunks directly into a live Mealie message bubble
+      let streamingMsgId: string | null = null
+      const pushStreamChunk = (chunk: string) => {
+        if (!streamingMsgId) {
+          const newId = generateId()
+          streamingMsgId = newId
+          latestMessageIdRef.current = newId
+          setIsStreaming(true)
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: newId,
+              role: 'mealie',
+              content: chunk,
+              timestamp: new Date().toISOString(),
+              severity: 'info',
+            },
+          ])
+        } else {
+          const targetId = streamingMsgId
+          setMessages((prev) =>
+            prev.map((m) => (m.id === targetId ? { ...m, content: m.content + chunk } : m))
+          )
+        }
+      }
+
+      const finalizeStreamMessage = (fullText: string, timestamp?: string) => {
+        const meta = buildMealieMeta(fullText)
+        if (!streamingMsgId) {
+          appendMealieMessage({
+            id: generateId(),
+            role: 'mealie',
+            content: fullText,
+            timestamp: timestamp || new Date().toISOString(),
+            ...meta,
+          })
+          return
+        }
+        const targetId = streamingMsgId
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === targetId
+              ? {
+                  ...m,
+                  content: fullText,
+                  timestamp: timestamp || m.timestamp,
+                  ...meta,
+                }
+              : m
+          )
+        )
+      }
+
+      // 1. Try streaming server-side Gemini AI proxy first (abortable 6s first-chunk timeout)
       const proxyController = new AbortController()
-      const proxyTimeout = window.setTimeout(() => proxyController.abort(), 10000)
+      activeStreamAbortRef.current = proxyController
+      let proxyFirstChunkTimer: number | undefined = window.setTimeout(
+        () => proxyController.abort(),
+        6000
+      )
       try {
-        const proxyRes = await api.chatGeminiProxy(
+        const proxyRes = await api.chatGeminiProxyStream(
           trimmed,
           chatHistory,
           activePet || undefined,
+          (chunk) => {
+            if (proxyFirstChunkTimer !== undefined) {
+              window.clearTimeout(proxyFirstChunkTimer)
+              proxyFirstChunkTimer = undefined
+            }
+            pushStreamChunk(chunk)
+          },
           proxyController.signal
         )
 
         if (proxyRes?.reply) {
-          const isEmergency =
-            proxyRes.reply.toLowerCase().includes('emergency') ||
-            proxyRes.reply.toLowerCase().includes('poison') ||
-            proxyRes.reply.toLowerCase().includes('paws')
-
-          const mealieMsg: ExtendedChatMessage = {
-            id: generateId(),
-            role: 'mealie',
-            content: proxyRes.reply,
-            timestamp: proxyRes.timestamp || new Date().toISOString(),
-            severity: isEmergency ? 'emergency' : 'info',
-            actions: isEmergency
-              ? [
-                  { label: '🚨 Find 24/7 Vet Clinic', type: 'link', value: '/#nearby-vets' },
-                  { label: '📞 Call PAWS Hotline: (02) 8475-1688', type: 'link', value: 'tel:0284751688' },
-                ]
-              : [
-                  { label: '🍲 Meal Tracker', type: 'link', value: '/meal-tracker' },
-                  { label: '📖 Food Library', type: 'link', value: '/food-library' },
-                ],
-          }
-          appendMealieMessage(mealieMsg)
+          finalizeStreamMessage(proxyRes.reply, proxyRes.timestamp)
+          setIsStreaming(false)
           setIsThinking(false)
+          activeStreamAbortRef.current = null
           return
         }
       } catch {
-        // Fallback to client-side direct or local engine
+        // Only fall back if no tokens have streamed yet
+        if (streamingMsgId) {
+          setIsStreaming(false)
+          setIsThinking(false)
+          activeStreamAbortRef.current = null
+          return
+        }
       } finally {
-        window.clearTimeout(proxyTimeout)
+        if (proxyFirstChunkTimer !== undefined) {
+          window.clearTimeout(proxyFirstChunkTimer)
+        }
       }
 
-      // 2. Try client-side direct Gemini API fallback
+      // 2. Try client-side streaming Gemini API fallback
       if (import.meta.env.VITE_GEMINI_API_KEY) {
+        const clientController = new AbortController()
+        activeStreamAbortRef.current = clientController
         try {
           const petProfile = activePet
             ? {
@@ -267,32 +351,26 @@ export default function AskMealiePage() {
               }
             : undefined
 
-          const geminiText = await askMealie(chatHistory, trimmed, petProfile)
-          const isEmergency =
-            geminiText.toLowerCase().includes('emergency') ||
-            geminiText.toLowerCase().includes('poison') ||
-            geminiText.toLowerCase().includes('paws')
+          const geminiText = await askMealieStream(
+            chatHistory,
+            trimmed,
+            (chunk) => pushStreamChunk(chunk),
+            petProfile,
+            clientController.signal
+          )
 
-          const mealieMsg: ExtendedChatMessage = {
-            id: generateId(),
-            role: 'mealie',
-            content: geminiText,
-            timestamp: new Date().toISOString(),
-            severity: isEmergency ? 'emergency' : 'info',
-            actions: isEmergency
-              ? [
-                  { label: '🚨 Find 24/7 Vet Clinic', type: 'link', value: '/#nearby-vets' },
-                  { label: '📞 Call PAWS Hotline: (02) 8475-1688', type: 'link', value: 'tel:0284751688' },
-                ]
-              : [
-                  { label: '🍲 Meal Tracker', type: 'link', value: '/meal-tracker' },
-                  { label: '📖 Food Library', type: 'link', value: '/food-library' },
-                ],
-          }
-          appendMealieMessage(mealieMsg)
+          finalizeStreamMessage(geminiText)
+          setIsStreaming(false)
           setIsThinking(false)
+          activeStreamAbortRef.current = null
           return
         } catch (geminiErr) {
+          if (streamingMsgId) {
+            setIsStreaming(false)
+            setIsThinking(false)
+            activeStreamAbortRef.current = null
+            return
+          }
           console.warn('Gemini direct API call error, falling back to backend/rule engine', geminiErr)
         }
       }
@@ -322,7 +400,9 @@ export default function AskMealiePage() {
         }
         appendMealieMessage(mealieMsg)
       } finally {
+        setIsStreaming(false)
         setIsThinking(false)
+        activeStreamAbortRef.current = null
       }
     },
     [isThinking, activePet, messages],
@@ -382,8 +462,8 @@ export default function AskMealiePage() {
             />
           ))}
 
-          {/* 4. Typing Indicator */}
-          {isThinking && <TypingIndicator />}
+          {/* 4. Typing Indicator (shown until the first streamed chunk arrives) */}
+          {isThinking && !isStreaming && <TypingIndicator />}
         </div>
 
         {/* 5. Bottom Interactive Deck (Quick Chips + Chat Input) */}

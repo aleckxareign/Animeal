@@ -814,8 +814,10 @@ function getGeminiClient() {
   return cachedGeminiClient
 }
 
-const CHAT_MODELS = ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
-const VISION_MODELS = ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
+// Note: gemini-2.5-flash / gemini-2.5-flash-lite return 404 NOT_FOUND for new API keys,
+// and Gemini 3.x models reject thinkingBudget: 0 (400) in favor of ThinkingLevel.MINIMAL.
+const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
+const VISION_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
 
 function withTimeout(promise, ms, label = 'Gemini request') {
   let timer
@@ -897,7 +899,9 @@ ${petCtx}`
 }
 
 app.post('/api/ai/chat', async (req, res) => {
-  const { message, history = [], pet } = req.body
+  const { message, history = [], pet, stream: wantStream = false } = req.body
+  const isStreamRequested =
+    Boolean(wantStream) || (req.headers.accept || '').includes('text/event-stream')
 
   // Input Sanitization & Validation
   if (!message || typeof message !== 'string' || message.trim().length === 0) {
@@ -941,15 +945,57 @@ app.post('/api/ai/chat', async (req, res) => {
 
   const config = {
     systemInstruction: buildServerMealiePrompt(pet),
-    temperature: 0.7,
+    temperature: 0.4,
     topP: 0.9,
-    maxOutputTokens: 600,
+    maxOutputTokens: 450,
     thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
 
+  let clientAborted = false
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientAborted = true
+    }
+  })
+
   let lastErr = null
   for (const model of CHAT_MODELS) {
+    if (clientAborted) return
     try {
+      if (isStreamRequested) {
+        const stream = await withTimeout(
+          ai.models.generateContentStream({
+            model,
+            contents,
+            config,
+          }),
+          7000,
+          model
+        )
+
+        let started = false
+        for await (const chunk of stream) {
+          if (clientAborted) return
+          const text = chunk.text
+          if (!text) continue
+          if (!started) {
+            started = true
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
+            res.setHeader('Cache-Control', 'no-cache, no-transform')
+            res.setHeader('Connection', 'keep-alive')
+            res.setHeader('X-Accel-Buffering', 'no')
+            res.flushHeaders()
+          }
+          res.write(`data: ${JSON.stringify({ chunk: text })}\n\n`)
+        }
+
+        if (started) {
+          res.write(`data: ${JSON.stringify({ done: true, timestamp: new Date().toISOString() })}\n\n`)
+          return res.end()
+        }
+        continue
+      }
+
       const response = await withTimeout(
         ai.models.generateContent({
           model,
@@ -965,15 +1011,24 @@ app.post('/api/ai/chat', async (req, res) => {
       }
     } catch (err) {
       lastErr = err
+      if (res.headersSent) {
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ error: err?.message || 'Stream interrupted' })}\n\n`)
+          res.end()
+        }
+        return
+      }
       continue
     }
   }
 
   console.error('Server Gemini error (all models exhausted):', lastErr)
-  res.status(500).json({
-    error: lastErr?.message || 'Gemini API call failed',
-    fallback: true,
-  })
+  if (!res.headersSent) {
+    res.status(500).json({
+      error: lastErr?.message || 'Gemini API call failed',
+      fallback: true,
+    })
+  }
 })
 
 app.post('/api/ai/scan', async (req, res) => {
@@ -1082,8 +1137,8 @@ Return ONLY a valid JSON object (no markdown, no backticks, no code fence).`
     const config = {
       responseMimeType: 'application/json',
       responseSchema: SCAN_RESPONSE_SCHEMA,
-      temperature: 0.2,
-      maxOutputTokens: 768,
+      temperature: 0.4,
+      maxOutputTokens: 500,
       thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     }
 

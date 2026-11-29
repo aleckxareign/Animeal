@@ -29,15 +29,18 @@ function getClient(): GoogleGenAI {
 }
 
 // ─── Model config ──────────────────────────────────────────────
+// Note: gemini-2.5-flash / gemini-2.5-flash-lite return 404 NOT_FOUND for new API keys,
+// and Gemini 3.x models reject thinkingBudget: 0 (400) in favor of ThinkingLevel.MINIMAL.
+// gemini-3.5-flash-lite + ThinkingLevel.MINIMAL gives the lowest latency (~650ms TTFT).
 const CHAT_MODELS = [
-  'gemini-3-flash-preview',
-  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite',
 ]
 const VISION_MODELS = [
-  'gemini-3-flash-preview',
-  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite',
 ]
 
 function withTimeout<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
@@ -93,14 +96,7 @@ ${petCtx}`
 }
 
 // ─── Ask Mealie (chat) ─────────────────────────────────────────
-export async function askMealie(
-  history: ChatMessage[],
-  userMessage: string,
-  pet?: PetProfile,
-  signal?: AbortSignal,
-): Promise<string> {
-  const ai = getClient()
-
+function buildChatContents(history: ChatMessage[], userMessage: string) {
   // Multiturn requests must begin with a user turn in the Gemini API
   const recentHistory = history.slice(-12)
   const userFirstHistory: Array<{ role: 'user' | 'model'; parts: [{ text: string }] }> = []
@@ -116,22 +112,34 @@ export async function askMealie(
     }
   }
 
-  // Add the new user message
-  const contents = [
+  return [
     ...userFirstHistory,
     {
       role: 'user' as const,
       parts: [{ text: userMessage }],
     },
   ]
+}
 
-  const config = {
+function buildChatConfig(pet?: PetProfile) {
+  return {
     systemInstruction: buildChatSystemPrompt(pet),
-    temperature: 0.7,
+    temperature: 0.4,
     topP: 0.9,
-    maxOutputTokens: 600,
+    maxOutputTokens: 450,
     thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
+}
+
+export async function askMealie(
+  history: ChatMessage[],
+  userMessage: string,
+  pet?: PetProfile,
+  signal?: AbortSignal,
+): Promise<string> {
+  const ai = getClient()
+  const contents = buildChatContents(history, userMessage)
+  const config = buildChatConfig(pet)
 
   let lastError: unknown = null
   for (const model of CHAT_MODELS) {
@@ -155,6 +163,61 @@ export async function askMealie(
       }
       lastError = err
       // If overloaded, timed out, or unavailable, try next candidate model
+      continue
+    }
+  }
+
+  throw lastError || new Error('All Gemini chat models unavailable')
+}
+
+export async function askMealieStream(
+  history: ChatMessage[],
+  userMessage: string,
+  onChunk: (chunk: string) => void,
+  pet?: PetProfile,
+  signal?: AbortSignal,
+): Promise<string> {
+  const ai = getClient()
+  const contents = buildChatContents(history, userMessage)
+  const config = buildChatConfig(pet)
+
+  let lastError: unknown = null
+  for (const model of CHAT_MODELS) {
+    let fullText = ''
+    try {
+      const stream = await withTimeout(
+        ai.models.generateContentStream({
+          model,
+          contents,
+          config,
+        }),
+        7000,
+        signal,
+      )
+
+      for await (const chunk of stream) {
+        if (signal?.aborted) {
+          throw new DOMException('Request aborted', 'AbortError')
+        }
+        const text = chunk.text
+        if (text) {
+          fullText += text
+          onChunk(text)
+        }
+      }
+
+      if (fullText) {
+        return fullText
+      }
+    } catch (err: unknown) {
+      if (signal?.aborted) {
+        throw err
+      }
+      if (fullText) {
+        // Already streamed partial tokens to the UI; return what we received
+        return fullText
+      }
+      lastError = err
       continue
     }
   }
@@ -251,8 +314,8 @@ export async function scanLabel(
         'ingredients',
       ],
     },
-    temperature: 0.2,
-    maxOutputTokens: 768,
+    temperature: 0.4,
+    maxOutputTokens: 500,
     thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
 
