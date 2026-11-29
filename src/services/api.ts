@@ -274,4 +274,17 @@ export const api = {
       body: JSON.stringify({ imageBase64, mimeType, pet: pet || null }),
       signal,
     }),
+
+  // Server-side Fast Text-Only Gemini Analysis of Local Tesseract.js OCR Output
+  analyzeLabelTextProxy: (
+    ocrText: string,
+    ocrHints?: Record<string, unknown> | null,
+    pet?: Partial<Pet>,
+    signal?: AbortSignal
+  ) =>
+    request<Record<string, unknown>>('/ai/analyze-text', {
+      method: 'POST',
+      body: JSON.stringify({ ocrText, ocrHints: ocrHints || null, pet: pet || null }),
+      signal,
+    }),
 }

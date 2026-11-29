@@ -140,9 +140,13 @@ export function computeVerdict(
       if (verdict === 'good') verdict = 'okay'
     }
 
-    // Dog Fiber (Standard ~2-5% DMB)
+    // Dog Fiber (Standard ~2-5% DMB; high-moisture wet cans/pouches commonly declare <=1.5% as-fed max cap)
     if (fib !== null && rawFiber !== null) {
-      if (fib <= 5) {
+      if (isHighMoisture && rawFiber <= 1.5) {
+        positives.push(
+          `Healthy Digestible Fiber (${fmtPct(fib, rawFiber)}): Standard guaranteed fiber cap (≤1.5% as-fed) for high-moisture wet food.`,
+        )
+      } else if (fib <= 5) {
         positives.push(
           `Healthy Digestible Fiber (${fmtPct(fib, rawFiber)}): Optimal fiber level ensures firm stools and smooth gastrointestinal transit.`,
         )
@@ -210,9 +214,13 @@ export function computeVerdict(
       if (verdict === 'good') verdict = 'okay'
     }
 
-    // Cat Fiber (DMB)
+    // Cat Fiber (DMB; high-moisture wet pouches commonly print <=1.5% as-fed max cap)
     if (fib !== null && rawFiber !== null) {
-      if (fib <= 4.5) {
+      if (isHighMoisture && rawFiber <= 1.5) {
+        positives.push(
+          `Low Fiber Ratio (${fmtPct(fib, rawFiber)}): Standard guaranteed fiber cap (≤1.5% as-fed) for high-moisture wet cat food.`,
+        )
+      } else if (fib <= 4.5) {
         positives.push(
           `Low Fiber Ratio (${fmtPct(fib, rawFiber)}): Felines possess a short colon; low fiber maximizes nutrient bioavailability.`,
         )

@@ -7,6 +7,7 @@ import {
   getDefaultMoisturePct,
   sanitizeScannedNutrition,
 } from '../src/utils/calories'
+import { parseNutritionFromOcrText } from '../src/utils/ocr-parser'
 import { computeVerdict } from '../src/components/food-scanner/VerdictCard'
 import type { ScannedFoodData } from '../src/components/food-scanner/ScannerUpload'
 
@@ -170,7 +171,133 @@ function makeScannedFood(overrides: Partial<ScannedFoodData>): ScannedFoodData {
   )
 }
 
-// 4. Server & client Gemini scanner parity checks
+// 4. Deterministic OCR parser tests (Me-O bilingual, dry kcal/kg, EU g/kg & kJ/100g, front-of-pack)
+{
+  const meoText = `
+    Me-O CAT FOOD
+    Ingredients / Komposisi: Tuna, Gelling Agents, Flavoring Agents, Soybean Oil, Taurine, Coloring Agents
+    Guaranteed Analysis
+    Analisa yang Terjamin
+    Crude Protein not less than 8.0%
+    Protein Kasar tidak kurang dari
+    Crude Fat not less than 0.5%
+    Lemak Kasar tidak kurang dari
+    Crude Fiber not more than 1.0%
+    Serat Kasar tidak lebih dari
+    Moisture not more than 88.0%
+    Kandungan Air tidak lebih dari
+    PRODUCT : ME-O POUCH CAT FOOD TUNA IN JELLY
+    NET WT : 80 GRAMS
+    MRP : ₹ 50 /- (INCLUSIVE OF ALL TAXES)
+  `
+  const meoParsed = parseNutritionFromOcrText(meoText)
+  assert.equal(meoParsed.hasAnalysisHeader, true)
+  assert.equal(meoParsed.crudeProteinPct, 8)
+  assert.equal(meoParsed.crudeFatPct, 0.5)
+  assert.equal(meoParsed.crudeFiberPct, 1)
+  assert.equal(meoParsed.moisturePct, 88)
+  assert.equal(meoParsed.packageWeight, 80)
+  assert.equal(meoParsed.price, null, 'Foreign currency (₹ 50) must NOT be treated as PHP')
+  assert.equal(meoParsed.foundMacroCount, 4)
+
+  const dryText = `
+    ROYAL CANIN MINI ADULT NET WT: 2.0 kg
+    GUARANTEED ANALYSIS
+    Crude Protein (min.) 27.0%
+    Crude Fat (min.) 16.0%
+    Crude Fiber (max.) 3.1%
+    Moisture (max.) 10.0%
+    Contains 3,965 kcal/kg metabolizable energy
+    Price: ₱1,250.00
+  `
+  const dryParsed = parseNutritionFromOcrText(dryText)
+  assert.equal(dryParsed.crudeProteinPct, 27)
+  assert.equal(dryParsed.crudeFatPct, 16)
+  assert.equal(dryParsed.crudeFiberPct, 3.1)
+  assert.equal(dryParsed.moisturePct, 10)
+  assert.equal(dryParsed.caloriesPer100g, 396.5)
+  assert.equal(dryParsed.packageWeight, 2000)
+  assert.equal(dryParsed.price, 1250)
+
+  const euText = `
+    ANALYTICAL CONSTITUENTS
+    Crude Protein: 270 g/kg
+    Crude Fat: 140 g/kg
+    Crude Fibre: 35 g/kg
+    Energy: 1,480 kJ/100g
+  `
+  const euParsed = parseNutritionFromOcrText(euText)
+  assert.equal(euParsed.crudeProteinPct, 27)
+  assert.equal(euParsed.crudeFatPct, 14)
+  assert.equal(euParsed.crudeFiberPct, 3.5)
+  assert.equal(euParsed.caloriesPer100g, 353.7)
+  assert.equal(euParsed.moisturePct, null)
+
+  const frontParsed = parseNutritionFromOcrText('PEDIGREE ADULT CHICKEN & VEGETABLE 1.5 KG')
+  assert.equal(frontParsed.hasAnalysisHeader, false)
+  assert.equal(frontParsed.foundMacroCount, 0)
+  assert.equal(frontParsed.packageWeight, 1500)
+
+  const meoSparseText = `
+    Analysis
+    Crude Protein
+    not less thon
+    Proten Koso
+    00k kurong don
+    8.0%
+    Crude Fat
+    not less thon
+    Lemok Koser
+    Sok kurong don
+    0.5%
+    Crude Fiber
+    no! more than
+    1.0% | PERFECT COMPANION INDIA PRIVATE LIMITED
+    Not more than
+    88.0% | Cowemer care
+    Kondungon Ae
+    NET WT
+    80 GRAMS
+    MRP
+    T50
+  `
+  const sparseParsed = parseNutritionFromOcrText(meoSparseText)
+  assert.equal(sparseParsed.crudeProteinPct, 8)
+  assert.equal(sparseParsed.crudeFatPct, 0.5)
+  assert.equal(sparseParsed.crudeFiberPct, 1)
+  assert.equal(sparseParsed.moisturePct, 88)
+  assert.equal(sparseParsed.packageWeight, 80)
+  assert.equal(sparseParsed.price, null)
+  assert.equal(sparseParsed.foundMacroCount, 4)
+}
+
+// 5. Me-O wet pouch verdict (8% protein, 0.5% fat, 1% fiber, 88% moisture -> no bogus Excessive Fiber Review Needed)
+{
+  const meoFood = makeScannedFood({
+    brand: 'Me-O',
+    productName: 'Pouch Cat Food Tuna in Jelly',
+    species: 'cat',
+    category: 'wet',
+    protein: 8,
+    crudeProteinPct: 8,
+    fat: 0.5,
+    crudeFatPct: 0.5,
+    fiber: 1,
+    crudeFiberPct: 1,
+    moisture: 88,
+    moisturePct: 88,
+    packageWeight: 80,
+    price: null,
+  })
+  const vMeo = computeVerdict(meoFood, null)
+  assert.ok(
+    !vMeo.cautions.some((c) => c.includes('Excessive Fiber')),
+    `Wet pouch 1% max fiber must not trigger Excessive Fiber warning: ${JSON.stringify(vMeo.cautions)}`,
+  )
+  assert.equal(vMeo.verdict, 'okay', `Expected 'okay' (low 4.2% DMB fat), got ${vMeo.verdict}`)
+}
+
+// 6. Server & client Gemini scanner parity checks
 {
   const serverSrc = fs.readFileSync(path.join(ROOT, 'server', 'index.js'), 'utf8')
   const clientSrc = fs.readFileSync(path.join(ROOT, 'src', 'services', 'gemini.ts'), 'utf8')
@@ -182,6 +309,12 @@ function makeScannedFood(overrides: Partial<ScannedFoodData>): ScannedFoodData {
     assert.ok(src.includes('temperature: 0'), `${name} must use temperature: 0 for vision OCR`)
     assert.ok(src.includes('maxOutputTokens: 1200'), `${name} must allow maxOutputTokens: 1200`)
     assert.ok(src.includes('VISION_MODEL_TIMEOUT_MS = 12000'), `${name} must set VISION_MODEL_TIMEOUT_MS = 12000`)
+    assert.ok(src.includes('analyze-text') || src.includes('analyzeLabelText'), `${name} must expose text-only analysis`)
+    assert.ok(
+      /'gemini-flash-lite-latest'[\s,]+'gemini-3\.5-flash-lite'/.test(src),
+      `${name} must prioritize gemini-flash-lite-latest`,
+    )
+    assert.ok(src.includes('Philippine Pesos'), `${name} must restrict price extraction to PHP only`)
   }
 }
 

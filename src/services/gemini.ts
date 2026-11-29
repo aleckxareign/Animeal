@@ -11,6 +11,7 @@
 
 import { GoogleGenAI, MediaResolution, ThinkingLevel, Type } from '@google/genai'
 import type { GeminiChatMessage as ChatMessage, PetProfile, ScanResult } from '../types'
+import type { OcrParsedNutrition } from '../utils/ocr-parser'
 
 // ─── Client singleton ──────────────────────────────────────────
 const API_KEY = import.meta.env.VITE_GEMINI_API_KEY as string | undefined
@@ -39,16 +40,15 @@ function getClient(): GoogleGenAI {
 // and Gemini 3.x models reject thinkingBudget: 0 (400) in favor of ThinkingLevel.MINIMAL.
 // gemini-3.5-flash-lite + ThinkingLevel.MINIMAL gives the lowest latency (~650ms TTFT).
 const CHAT_MODELS = [
-  'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
 ]
 const VISION_MODELS = [
-  'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
 ]
 const CHAT_MODEL_TIMEOUT_MS = 3500
+const TEXT_ANALYZE_TIMEOUT_MS = 5000
 const VISION_MODEL_TIMEOUT_MS = 12000
 
 function withTimeout<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
@@ -297,7 +297,7 @@ STEP 2 — VERBATIM TRANSCRIPTION FIRST (ONLY IF hasReadableNutritionLabel IS TR
    - packageWeight (grams): convert kg × 1000, lb × 453.6, oz × 28.35, or keep g as-is; null if not printed.
    - foodType: "wet" for cans, pouches, trays, gravy, jelly, broth, pâté, loaf, chunks, stew, soup, mousse, or moisturePct >= 60; "raw" for fresh/frozen raw; "homemade" for cooked/whole food; "treat" for snacks/chews/biscuits/puree sticks; "dry" for kibble/pellets.
    - targetSpecies: "dog" | "cat" | "both" | "unknown".
-   - price: price in PHP if printed, else null.
+   - price: price in Philippine Pesos (PHP / ₱) ONLY if explicitly printed in PHP/₱; ignore foreign currencies like ₹/INR, $, €, £, THB and return null.
    - confidence: "high" | "medium" | "low".
    - suitability:
      • "safe" = standard pet food with no concerning ingredients, appropriate for the pet
@@ -311,6 +311,169 @@ ${petCtx}
 Return ONLY valid JSON according to the schema.`
 }
 
+const SCAN_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    isFoodItem: { type: Type.BOOLEAN },
+    detectedCategory: {
+      type: Type.STRING,
+      enum: ['pet_food_label', 'front_of_pack_no_label', 'whole_or_human_food', 'unrelated_image'],
+    },
+    hasGuaranteedAnalysis: { type: Type.BOOLEAN },
+    hasReadableNutritionLabel: { type: Type.BOOLEAN },
+    labelRejectionReason: {
+      type: Type.STRING,
+      enum: ['front_of_pack', 'blurry_or_glare', 'cropped_label', 'not_food'],
+      nullable: true,
+    },
+    rawNutritionText: {
+      type: Type.STRING,
+      description:
+        'Verbatim transcription of the visible Guaranteed Analysis / Analytical Constituents / Nutrition Facts lines, Calorie/Energy statement, and Net Weight as printed, or empty string if none.',
+    },
+    brand: { type: Type.STRING },
+    product: { type: Type.STRING },
+    targetSpecies: {
+      type: Type.STRING,
+      enum: ['dog', 'cat', 'both', 'unknown'],
+    },
+    foodType: {
+      type: Type.STRING,
+      enum: ['dry', 'wet', 'treat', 'raw', 'homemade'],
+    },
+    caloriesPer100g: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Metabolizable energy in kcal per 100g (divide kcal/kg by 10), or null if not printed.',
+    },
+    crudeProteinPct: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Crude protein percentage as fed (0-100), or null if not printed.',
+    },
+    crudeFatPct: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Crude fat percentage as fed (0-100), or null if not printed.',
+    },
+    crudeFiberPct: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Crude fiber percentage as fed (0-100), or null if not printed.',
+    },
+    moisturePct: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Moisture percentage as fed (0-100), or null if not printed. NEVER guess or default to 10 or 80.',
+    },
+    packageWeight: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Total net package weight in grams, or null if not printed.',
+    },
+    price: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Retail price in Philippine Pesos (PHP / ₱) ONLY. Return null for foreign currencies (₹/INR, $, €, £, THB) or if unprinted.',
+    },
+    confidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
+    suitability: { type: Type.STRING, enum: ['safe', 'caution', 'unsafe', 'unknown'] },
+    suitabilityNote: { type: Type.STRING },
+    ingredients: { type: Type.ARRAY, items: { type: Type.STRING } },
+  },
+  required: [
+    'isFoodItem',
+    'detectedCategory',
+    'hasGuaranteedAnalysis',
+    'hasReadableNutritionLabel',
+    'labelRejectionReason',
+    'rawNutritionText',
+    'brand',
+    'product',
+    'targetSpecies',
+    'foodType',
+    'caloriesPer100g',
+    'crudeProteinPct',
+    'crudeFatPct',
+    'crudeFiberPct',
+    'moisturePct',
+    'packageWeight',
+    'price',
+    'confidence',
+    'suitability',
+    'suitabilityNote',
+    'ingredients',
+  ],
+}
+
+export async function analyzeLabelText(
+  ocrText: string,
+  ocrHints?: Partial<OcrParsedNutrition> | null,
+  pet?: PetProfile | null,
+  signal?: AbortSignal,
+): Promise<ScanResult> {
+  const ai = getClient()
+
+  const petCtx = pet
+    ? `\nActive pet profile: ${pet.name} (${pet.species}, ${pet.breed}, ${pet.lifeStage || 'adult'}, ${pet.weightKg} kg${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `, prefers ${pet.dietaryPreference.replace('_', ' ')}` : ''}${pet.avoidedFoods?.length ? `, avoids: ${pet.avoidedFoods.join(', ')}` : ''}). Evaluate suitability specifically for this pet.`
+    : '\nNo active pet profile. Evaluate general dog/cat safety and note in suitabilityNote that registering a pet profile enables personalized checks.'
+
+  const hintsBlock = ocrHints
+    ? `\nPre-parsed deterministic values (treat printed anchors as authoritative unless unit conversion such as per-serving applies):\n${JSON.stringify(ocrHints)}`
+    : ''
+
+  const prompt = `You are an expert veterinary nutrition analyst AI. Analyze the OCR text extracted by Tesseract.js from a pet food label and return structured JSON.
+
+RULES:
+- Set hasReadableNutritionLabel: true and hasGuaranteedAnalysis: true, labelRejectionReason: null if the OCR text contains readable Guaranteed Analysis / Analytical Constituents / Nutrition Facts percentages.
+- Extract clean brand, product, targetSpecies ("dog" | "cat" | "both" | "unknown"), and foodType ("dry" | "wet" | "treat" | "raw" | "homemade" — use "wet" for pouches, cans, gravy, jelly, broth, pâté, or moisture >= 60%).
+- Copy the relevant Guaranteed Analysis / Energy / Net Weight lines into rawNutritionText cleanly.
+- Keep printed numeric anchors from pre-parsed hints (never guess unprinted Moisture as 10 or 80 — return null if unprinted). Resolve any per-serving or kcal/kg conversions if missed.
+- price: ONLY Philippine Pesos (PHP / ₱). Return null for foreign currencies (₹/INR, Rs, $, €, £, THB).
+- Deduplicate bilingual ingredients into clean English names (first 10 max).
+- suitability: "safe" | "caution" | "unsafe" | "unknown". suitabilityNote: 1 concise sentence in Taglish.
+${petCtx}${hintsBlock}
+
+OCR TEXT:
+"""
+${ocrText.trim()}
+"""`
+
+  const config = {
+    responseMimeType: 'application/json' as const,
+    responseSchema: SCAN_RESPONSE_SCHEMA,
+    temperature: 0,
+    maxOutputTokens: 900,
+    thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+  }
+
+  for (const model of CHAT_MODELS) {
+    try {
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: [{ role: 'user' as const, parts: [{ text: prompt }] }],
+          config,
+        }),
+        TEXT_ANALYZE_TIMEOUT_MS,
+        signal,
+      )
+
+      const finishReason = response.candidates?.[0]?.finishReason
+      if (finishReason === 'MAX_TOKENS') {
+        console.warn(`[analyze-text] ${model} truncated at MAX_TOKENS`)
+      }
+      return JSON.parse(response.text ?? '{}') as ScanResult
+    } catch (err) {
+      if (signal?.aborted) throw err
+      console.warn(`[analyze-text] ${model} failed:`, err instanceof Error ? err.message : err)
+      continue
+    }
+  }
+
+  throw new Error('All Gemini text models unavailable')
+}
+
 export async function scanLabel(
   imageBase64: string,
   mimeType: string,
@@ -321,96 +484,7 @@ export async function scanLabel(
 
   const config = {
     responseMimeType: 'application/json' as const,
-    responseSchema: {
-      type: Type.OBJECT,
-      properties: {
-        isFoodItem: { type: Type.BOOLEAN },
-        detectedCategory: {
-          type: Type.STRING,
-          enum: ['pet_food_label', 'front_of_pack_no_label', 'whole_or_human_food', 'unrelated_image'],
-        },
-        hasGuaranteedAnalysis: { type: Type.BOOLEAN },
-        hasReadableNutritionLabel: { type: Type.BOOLEAN },
-        labelRejectionReason: {
-          type: Type.STRING,
-          enum: ['front_of_pack', 'blurry_or_glare', 'cropped_label', 'not_food'],
-          nullable: true,
-        },
-        rawNutritionText: {
-          type: Type.STRING,
-          description:
-            'Verbatim transcription of the visible Guaranteed Analysis / Analytical Constituents / Nutrition Facts lines, Calorie/Energy statement, and Net Weight as printed, or empty string if none.',
-        },
-        brand: { type: Type.STRING },
-        product: { type: Type.STRING },
-        targetSpecies: {
-          type: Type.STRING,
-          enum: ['dog', 'cat', 'both', 'unknown'],
-        },
-        foodType: {
-          type: Type.STRING,
-          enum: ['dry', 'wet', 'treat', 'raw', 'homemade'],
-        },
-        caloriesPer100g: {
-          type: Type.NUMBER,
-          nullable: true,
-          description: 'Metabolizable energy in kcal per 100g (divide kcal/kg by 10), or null if not printed.',
-        },
-        crudeProteinPct: {
-          type: Type.NUMBER,
-          nullable: true,
-          description: 'Crude protein percentage as fed (0-100), or null if not printed.',
-        },
-        crudeFatPct: {
-          type: Type.NUMBER,
-          nullable: true,
-          description: 'Crude fat percentage as fed (0-100), or null if not printed.',
-        },
-        crudeFiberPct: {
-          type: Type.NUMBER,
-          nullable: true,
-          description: 'Crude fiber percentage as fed (0-100), or null if not printed.',
-        },
-        moisturePct: {
-          type: Type.NUMBER,
-          nullable: true,
-          description: 'Moisture percentage as fed (0-100), or null if not printed. NEVER guess or default to 10 or 80.',
-        },
-        packageWeight: {
-          type: Type.NUMBER,
-          nullable: true,
-          description: 'Total net package weight in grams, or null if not printed.',
-        },
-        price: { type: Type.NUMBER, nullable: true },
-        confidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
-        suitability: { type: Type.STRING, enum: ['safe', 'caution', 'unsafe', 'unknown'] },
-        suitabilityNote: { type: Type.STRING },
-        ingredients: { type: Type.ARRAY, items: { type: Type.STRING } },
-      },
-      required: [
-        'isFoodItem',
-        'detectedCategory',
-        'hasGuaranteedAnalysis',
-        'hasReadableNutritionLabel',
-        'labelRejectionReason',
-        'rawNutritionText',
-        'brand',
-        'product',
-        'targetSpecies',
-        'foodType',
-        'caloriesPer100g',
-        'crudeProteinPct',
-        'crudeFatPct',
-        'crudeFiberPct',
-        'moisturePct',
-        'packageWeight',
-        'price',
-        'confidence',
-        'suitability',
-        'suitabilityNote',
-        'ingredients',
-      ],
-    },
+    responseSchema: SCAN_RESPONSE_SCHEMA,
     temperature: 0,
     maxOutputTokens: 1200,
     mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,

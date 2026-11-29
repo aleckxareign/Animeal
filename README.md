@@ -20,7 +20,7 @@ Accompanied by **Mealie**, a bilingual (English & Taglish) AI pet care assistant
 | 🐾 **Pet Profile & RER Calorie Targets** | Scientific calorie estimation using veterinary standard $RER = 70 \times (\text{weight in kg})^{0.75}$ with multipliers for life stages (puppy/kitten, adult, senior), neuter status, and activity levels. |
 | 🍲 **Meal Tracker & Duplicate Prevention** | Log meals with automatic portion calculation, nutrient breakdown (protein, fat, fiber), daily calorie budget progress bars, and one-tap undo to prevent duplicate feedings across family members. |
 | 🥫 **Philippine Pet Food Library** | Curated catalog of locally available brands (Pedigree, Whiskas, Aozi, Royal Canin, Special Cat, Vitality, etc.) with price-per-calorie ($\text{₱}/\text{kcal}$) metrics and AAFCO compliance checks. |
-| 📷 **AI Food Label Scanner** | Multimodal OCR powered by Google Gemini. Snap or upload a photo of any pet food packaging to automatically extract Guaranteed Analysis, net weight, ingredients, and AAFCO adequacy verdicts. |
+| 📷 **AI Food Label Scanner** | Hybrid local OCR powered by [Tesseract.js](https://tesseract.projectnaptha.com/) (Google's open-source Tesseract OCR engine) paired with Google Gemini nutrition analysis (with automatic Gemini Vision fallback). Snap or upload a photo of any pet food packaging to automatically extract Guaranteed Analysis, net weight, ingredients, and AAFCO adequacy verdicts. |
 | 💧 **Hydration & Weight Monitoring** | Climate-calibrated daily water intake targets (accounting for moisture-heavy wet food vs. dry kibble) and historical weight progression tracking. |
 | 📅 **Care Schedule & Reminders** | Recurring schedules and browser notifications for vaccinations, deworming, medication, grooming, and vet appointments. |
 | 👨‍👩‍👧‍👦 **Shared Household Coordination** | Multi-user household care. Assign feedings, see who fed the pet last in real-time, and maintain consistent daily routines among family members and pet sitters. |
@@ -35,7 +35,7 @@ Accompanied by **Mealie**, a bilingual (English & Taglish) AI pet care assistant
 - **Routing & State:** [React Router 7](https://reactrouter.com), React Context (`AppContext`, `AuthContext`)
 - **Backend API:** [Express 5](https://expressjs.com) with [Helmet](https://helmetjs.github.io/) security headers, strict CORS, and rate limiting (`express-rate-limit`)
 - **Database & Authentication:** [Supabase](https://supabase.com) (PostgreSQL, Row Level Security, Supabase Auth, and Storage Buckets for `pet-avatars` and `food-scans`)
-- **Artificial Intelligence:** [Google Gemini API](https://aistudio.google.com) (`@google/genai`) for conversational intelligence and vision OCR
+- **Artificial Intelligence & OCR:** [Tesseract.js](https://tesseract.projectnaptha.com/) (Google's open-source Tesseract OCR engine, Apache-2.0) for zero-cost local label OCR + [Google Gemini API](https://aistudio.google.com) (`@google/genai`) for fast text-based nutritional analysis, conversational intelligence, and Vision fallback
 - **Geocoding & Maps:** [OpenStreetMap Nominatim API](https://nominatim.org) and custom Haversine distance calculations
 - **Icons & Typography:** [Lucide Icons](https://lucide.dev), [Geist Font](https://vercel.com/font)
 
@@ -191,6 +191,15 @@ Animeal/
 ## Medical Disclaimer
 
 Animeal and Mealie AI provide evidence-grounded nutritional metrics and daily wellness suggestions for informational and educational purposes. They do not replace professional veterinary diagnostics, clinical examinations, or prescription dietary plans. For medical emergencies or suspected toxic ingestion, visit a licensed veterinary clinic immediately.
+
+---
+
+## Credits & Open-Source Acknowledgments
+
+- **[Tesseract.js](https://tesseract.projectnaptha.com/) & [Tesseract OCR](https://github.com/tesseract-ocr/tesseract):** Free, open-source client-side Optical Character Recognition (originally developed at HP, maintained by Google, licensed under the Apache License 2.0), used to scan pet food nutrition labels locally in the browser prior to AI nutritional analysis.
+- **[Google Gemini API](https://aistudio.google.com):** Fast text-based nutritional analysis, Taglish pet care guidance (Ask Mealie), and multimodal Vision fallback.
+- **[Supabase](https://supabase.com):** PostgreSQL database, Authentication, Row Level Security, and object storage.
+- **[OpenStreetMap Nominatim](https://nominatim.org):** Geocoding and nearby veterinary clinic search.
 
 ---
 

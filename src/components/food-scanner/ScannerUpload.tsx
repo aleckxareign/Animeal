@@ -14,10 +14,19 @@ import {
 } from 'lucide-react'
 import type { Species, FoodCategory, ScanResult, Pet, LabelRejectionReason } from '../../types'
 import { api } from '../../services/api'
-import { scanLabel } from '../../services/gemini'
+import { analyzeLabelText, scanLabel } from '../../services/gemini'
+import { runLocalOcr, warmOcrWorker } from '../../services/ocr'
 import { supabaseStorage } from '../../services/supabase-storage'
 import { useToast } from '../../context/ToastContext'
 import { sanitizeScannedNutrition } from '../../utils/calories'
+import { parseNutritionFromOcrText } from '../../utils/ocr-parser'
+
+let scanProxyAvailable: boolean | null = null
+
+function isUnreachableProxyError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /Failed to fetch|NetworkError|Unexpected non-JSON API response|ECONNREFUSED/i.test(msg)
+}
 
 export type ScannedFoodData = ScanResult & {
   species: Species
@@ -100,8 +109,9 @@ export default function ScannerUpload({
     }
   }
 
-  // Clean up media stream on unmount
+  // Preload Tesseract OCR worker while user is on upload screen; clean up camera on unmount
   useEffect(() => {
+    warmOcrWorker()
     return () => {
       stopCamera()
     }
@@ -194,11 +204,11 @@ export default function ScannerUpload({
     }
   }
 
-  // Resize/compress images on an HTML <canvas> (2048px max dimension, JPEG quality 0.92 so small label digits stay crisp)
+  // Resize/compress images on an HTML <canvas> (1600px max dimension, JPEG quality 0.88 for fast upload & crisp preview/fallback)
   const compressImage = (
     file: File | Blob,
-    maxDimension = 2048,
-    quality = 0.92
+    maxDimension = 1600,
+    quality = 0.88
   ): Promise<{ base64: string; mimeType: string; dataUrl: string; blob: Blob }> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
@@ -478,8 +488,8 @@ export default function ScannerUpload({
     let abortController: AbortController | null = null
 
     try {
-      // Compress/resize on canvas (2048px max dimension, JPEG quality 0.92) so small Guaranteed Analysis digits stay crisp
-      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 2048, 0.92)
+      // Compress/resize on canvas (1600px max dimension, JPEG quality 0.88) for preview, storage, and Vision fallback
+      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 1600, 0.88)
 
       abortController = new AbortController()
       const scanId = onScanBegin(dataUrl, abortController)
@@ -497,44 +507,112 @@ export default function ScannerUpload({
 
       const petSpecies = activePet?.species || 'dog'
       const fallbackName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ') || 'Scanned Food'
+      const petProfile = activePet
+        ? {
+            name: activePet.name,
+            species: activePet.species,
+            breed: activePet.breed || 'Pet',
+            ageMonths: (activePet.age || 1) * 12,
+            weightKg: activePet.weight || 10,
+            lifeStage: activePet.lifeStage,
+            neutered: activePet.neutered,
+            dailyCalorieTarget: activePet.dailyCalorieTarget,
+            dietaryPreference: activePet.dietaryPreference,
+            preferredFoods: activePet.preferredFoods,
+            avoidedFoods: activePet.avoidedFoods,
+          }
+        : null
 
       let scanRes: Partial<ScanResult> | null = null
 
-      // 1. Try real server-side Gemini AI vision extraction proxy first
+      // Stage 1: Free local Tesseract.js OCR + deterministic nutrition regex parser
       try {
-        const proxyRes = await api.scanLabelProxy(
-          base64,
-          mimeType,
-          activePet || undefined,
-          abortController.signal
-        )
-        if (proxyRes && (proxyRes.brand || proxyRes.product || proxyRes.productName || proxyRes.isFoodItem !== undefined)) {
-          scanRes = proxyRes as Partial<ScanResult>
-        }
-      } catch (proxyErr) {
+        const ocr = await runLocalOcr(file, abortController.signal)
         if (abortController.signal.aborted) return
-        console.warn('Server-side scan proxy failed, attempting client-side fallback:', proxyErr)
+
+        const parsedOcr = parseNutritionFromOcrText(ocr.text)
+
+        // Stage 2: Fast text-only Gemini analysis when local OCR clearly extracted a nutrition table
+        if (ocr.confidence >= 45 && parsedOcr.foundMacroCount >= 2) {
+          let textAiRes: Partial<ScanResult> | null = null
+
+          if (scanProxyAvailable !== false) {
+            try {
+              const proxyTextRes = await api.analyzeLabelTextProxy(
+                ocr.text,
+                parsedOcr as unknown as Record<string, unknown>,
+                activePet || undefined,
+                abortController.signal
+              )
+              if (proxyTextRes && (proxyTextRes.brand || proxyTextRes.product || proxyTextRes.isFoodItem !== undefined)) {
+                scanProxyAvailable = true
+                textAiRes = proxyTextRes as Partial<ScanResult>
+              }
+            } catch (proxyTextErr) {
+              if (abortController.signal.aborted) return
+              if (isUnreachableProxyError(proxyTextErr)) {
+                scanProxyAvailable = false
+              }
+              console.warn('Server-side analyze-text proxy failed, trying client-side fallback:', proxyTextErr)
+            }
+          }
+
+          if (!textAiRes && !abortController.signal.aborted) {
+            try {
+              textAiRes = await analyzeLabelText(ocr.text, parsedOcr, petProfile, abortController.signal)
+            } catch (clientTextErr) {
+              if (abortController.signal.aborted) return
+              console.warn('Client-side analyzeLabelText fallback failed:', clientTextErr)
+            }
+          }
+
+          if (textAiRes) {
+            // Anchor deterministic OCR numbers so Gemini cannot drift printed digits
+            scanRes = {
+              ...textAiRes,
+              crudeProteinPct: parsedOcr.crudeProteinPct ?? textAiRes.crudeProteinPct,
+              crudeFatPct: parsedOcr.crudeFatPct ?? textAiRes.crudeFatPct,
+              crudeFiberPct: parsedOcr.crudeFiberPct ?? textAiRes.crudeFiberPct,
+              moisturePct: parsedOcr.moisturePct ?? textAiRes.moisturePct,
+              caloriesPer100g: parsedOcr.caloriesPer100g ?? textAiRes.caloriesPer100g,
+              packageWeight: parsedOcr.packageWeight ?? textAiRes.packageWeight,
+              price: parsedOcr.price ?? textAiRes.price,
+              rawNutritionText:
+                (typeof textAiRes.rawNutritionText === 'string' && textAiRes.rawNutritionText.trim()) ||
+                parsedOcr.matchedLines.join('\n') ||
+                ocr.text.trim().slice(0, 600),
+            }
+          }
+        }
+      } catch (ocrErr) {
+        if (abortController.signal.aborted) return
+        console.warn('Local Tesseract OCR skipped/failed, falling back to Gemini Vision:', ocrErr)
       }
 
-      // 2. Client-side scanLabel fallback if server proxy fails or returned empty
+      // Stage 3: Gemini Vision fallback for glossy/curved/non-English bags or rejected front-of-pack photos
+      if (!scanRes && !abortController.signal.aborted && scanProxyAvailable !== false) {
+        try {
+          const proxyRes = await api.scanLabelProxy(
+            base64,
+            mimeType,
+            activePet || undefined,
+            abortController.signal
+          )
+          if (proxyRes && (proxyRes.brand || proxyRes.product || proxyRes.productName || proxyRes.isFoodItem !== undefined)) {
+            scanProxyAvailable = true
+            scanRes = proxyRes as Partial<ScanResult>
+          }
+        } catch (proxyErr) {
+          if (abortController.signal.aborted) return
+          if (isUnreachableProxyError(proxyErr)) {
+            scanProxyAvailable = false
+          }
+          console.warn('Server-side scan proxy failed, attempting client-side fallback:', proxyErr)
+        }
+      }
+
       if (!scanRes && !abortController.signal.aborted) {
         try {
-          const petProfile = activePet
-            ? {
-                name: activePet.name,
-                species: activePet.species,
-                breed: activePet.breed || 'Pet',
-                ageMonths: (activePet.age || 1) * 12,
-                weightKg: activePet.weight || 10,
-                lifeStage: activePet.lifeStage,
-                neutered: activePet.neutered,
-                dailyCalorieTarget: activePet.dailyCalorieTarget,
-                dietaryPreference: activePet.dietaryPreference,
-                preferredFoods: activePet.preferredFoods,
-                avoidedFoods: activePet.avoidedFoods,
-              }
-            : null
-
           scanRes = await scanLabel(base64, mimeType, petProfile, abortController.signal)
         } catch (clientErr) {
           if (abortController.signal.aborted) return
@@ -544,7 +622,7 @@ export default function ScannerUpload({
 
       if (abortController.signal.aborted) return
 
-      // 3. If both server proxy and client direct scan failed, report a real error (no mock/fake data!)
+      // If both local OCR + text AI and Gemini Vision failed, report a real error (no mock/fake data!)
       if (!scanRes) {
         onScanError('Could not analyze food label. Please ensure the image is clear and well-lit, or try again.')
         return

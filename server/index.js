@@ -822,9 +822,10 @@ function getGeminiClient() {
 
 // Note: gemini-2.5-flash / gemini-2.5-flash-lite return 404 NOT_FOUND for new API keys,
 // and Gemini 3.x models reject thinkingBudget: 0 (400) in favor of ThinkingLevel.MINIMAL.
-const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
-const VISION_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
+const CHAT_MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
+const VISION_MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
 const CHAT_MODEL_TIMEOUT_MS = 3500
+const TEXT_ANALYZE_TIMEOUT_MS = 5000
 const VISION_MODEL_TIMEOUT_MS = 12000
 
 function withTimeout(promise, ms, label = 'Gemini request') {
@@ -897,7 +898,11 @@ const SCAN_RESPONSE_SCHEMA = {
       nullable: true,
       description: 'Total net package weight in grams, or null if not printed.',
     },
-    price: { type: Type.NUMBER, nullable: true },
+    price: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Retail price in Philippine Pesos (PHP / ₱) ONLY. Return null for foreign currencies (₹/INR, $, €, £, THB) or if unprinted.',
+    },
     confidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
     suitability: { type: Type.STRING, enum: ['safe', 'caution', 'unsafe', 'unknown'] },
     suitabilityNote: { type: Type.STRING },
@@ -1178,7 +1183,7 @@ STEP 2 — VERBATIM TRANSCRIPTION FIRST (ONLY IF hasReadableNutritionLabel IS TR
    - packageWeight (grams): convert kg × 1000, lb × 453.6, oz × 28.35, or keep g as-is; null if not printed.
    - foodType: "wet" for cans, pouches, trays, gravy, jelly, broth, pâté, loaf, chunks, stew, soup, mousse, or moisturePct >= 60; "raw" for fresh/frozen raw; "homemade" for cooked/whole food; "treat" for snacks/chews/biscuits/puree sticks; "dry" for kibble/pellets.
    - targetSpecies: "dog" | "cat" | "both" | "unknown".
-   - price: price in PHP if printed, else null.
+   - price: price in Philippine Pesos (PHP / ₱) ONLY if explicitly printed in PHP/₱; ignore foreign currencies like ₹/INR, $, €, £, THB and return null.
    - confidence: "high" | "medium" | "low".
    - suitability:
      • "safe": balanced, no toxic ingredients, matches pet profile
@@ -1249,6 +1254,89 @@ Return ONLY a valid JSON object (no markdown, no backticks, no code fence).`
   } catch (err) {
     console.error('Server Gemini scan error:', err)
     res.status(500).json({ error: err.message || 'Failed to scan image with Gemini' })
+  }
+})
+
+app.post('/api/ai/analyze-text', async (req, res) => {
+  const { ocrText, ocrHints = null, pet = null } = req.body
+
+  if (!ocrText || typeof ocrText !== 'string' || ocrText.trim().length === 0) {
+    return res.status(400).json({ error: 'Missing or invalid ocrText in request body.' })
+  }
+  if (ocrText.length > 15000) {
+    return res.status(400).json({ error: 'ocrText exceeds maximum 15,000 characters.' })
+  }
+
+  const ai = getGeminiClient()
+  if (!ai) {
+    return res.status(503).json({
+      error: 'GEMINI_API_KEY is not configured on the backend server.',
+      fallback: true,
+    })
+  }
+
+  const petCtx = pet
+    ? `\nActive pet profile: ${pet.name || 'Pet'} (${pet.species || 'dog'}, ${pet.breed || 'Mixed'}, ${pet.lifeStage || 'adult'}, ${pet.weight || pet.weightKg || 5} kg${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `, prefers ${pet.dietaryPreference.replace('_', ' ')}` : ''}${Array.isArray(pet.avoidedFoods) && pet.avoidedFoods.length ? `, avoids: ${pet.avoidedFoods.join(', ')}` : ''}). Evaluate suitability specifically for this pet.`
+    : '\nNo active pet profile. Evaluate general dog/cat safety and note in suitabilityNote that registering a pet profile enables personalized checks.'
+
+  const hintsBlock = ocrHints ? `\nPre-parsed deterministic values (treat printed anchors as authoritative unless unit conversion such as per-serving applies):\n${JSON.stringify(ocrHints)}` : ''
+
+  const prompt = `You are an expert veterinary nutrition analyst AI. Analyze the OCR text extracted by Tesseract.js from a pet food label and return structured JSON.
+
+RULES:
+- Set hasReadableNutritionLabel: true and hasGuaranteedAnalysis: true, labelRejectionReason: null if the OCR text contains readable Guaranteed Analysis / Analytical Constituents / Nutrition Facts percentages.
+- Extract clean brand, product, targetSpecies ("dog" | "cat" | "both" | "unknown"), and foodType ("dry" | "wet" | "treat" | "raw" | "homemade" — use "wet" for pouches, cans, gravy, jelly, broth, pâté, or moisture >= 60%).
+- Copy the relevant Guaranteed Analysis / Energy / Net Weight lines into rawNutritionText cleanly.
+- Keep printed numeric anchors from pre-parsed hints (never guess unprinted Moisture as 10 or 80 — return null if unprinted). Resolve any per-serving or kcal/kg conversions if missed.
+- price: ONLY Philippine Pesos (PHP / ₱). Return null for foreign currencies (₹/INR, Rs, $, €, £, THB).
+- Deduplicate bilingual ingredients into clean English names (first 10 max).
+- suitability: "safe" | "caution" | "unsafe" | "unknown". suitabilityNote: 1 concise sentence in Taglish.
+${petCtx}${hintsBlock}
+
+OCR TEXT:
+"""
+${ocrText.trim()}
+"""`
+
+  try {
+    const config = {
+      responseMimeType: 'application/json',
+      responseSchema: SCAN_RESPONSE_SCHEMA,
+      temperature: 0,
+      maxOutputTokens: 900,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+    }
+
+    let lastErr = null
+    for (const model of CHAT_MODELS) {
+      try {
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            config,
+          }),
+          TEXT_ANALYZE_TIMEOUT_MS,
+          model
+        )
+
+        const finishReason = response.candidates?.[0]?.finishReason
+        if (finishReason === 'MAX_TOKENS') {
+          console.warn(`[analyze-text] ${model} truncated at MAX_TOKENS`)
+        }
+        const parsed = JSON.parse(response.text || '{}')
+        return res.json(parsed)
+      } catch (modelErr) {
+        console.warn(`[analyze-text] ${model} failed:`, modelErr instanceof Error ? modelErr.message : modelErr)
+        lastErr = modelErr
+        continue
+      }
+    }
+
+    throw lastErr || new Error('All Gemini text models unavailable')
+  } catch (err) {
+    console.error('Server Gemini analyze-text error:', err)
+    res.status(500).json({ error: err.message || 'Failed to analyze OCR text with Gemini' })
   }
 })
 
