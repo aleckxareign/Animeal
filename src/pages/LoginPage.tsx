@@ -18,6 +18,22 @@ import {
   Moon,
 } from 'lucide-react'
 
+const GOOGLE_CLIENT_ID_REGEX = /^\d+-[a-z0-9_-]+\.apps\.googleusercontent\.com$/i
+
+function getValidGoogleClientId(rawValue: unknown): string | null {
+  if (typeof rawValue !== 'string') return null
+  const trimmed = rawValue.trim()
+  if (
+    !trimmed ||
+    trimmed.includes('...') ||
+    /x{4,}/i.test(trimmed) ||
+    trimmed.toLowerCase().startsWith('your-')
+  ) {
+    return null
+  }
+  return GOOGLE_CLIENT_ID_REGEX.test(trimmed) ? trimmed : null
+}
+
 export default function LoginPage() {
   const {
     isLoggedIn,
@@ -55,15 +71,24 @@ export default function LoginPage() {
   const [recoverySubmitting, setRecoverySubmitting] = useState(false)
   const [recoveryError, setRecoveryError] = useState<string | null>(null)
 
-  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
+  const rawGoogleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
+  const googleClientId = getValidGoogleClientId(rawGoogleClientId)
   const googleButtonRef = useRef<HTMLDivElement>(null)
   const rawNonceRef = useRef<string | undefined>(undefined)
   const [isGoogleButtonReady, setIsGoogleButtonReady] = useState(false)
 
   // Initialize Google Identity Services (One Tap + Sign-In Button)
   useEffect(() => {
-    if (!googleClientId) return
+    if (!googleClientId) {
+      if (rawGoogleClientId && String(rawGoogleClientId).trim()) {
+        console.warn(
+          'Ignoring invalid or placeholder VITE_GOOGLE_CLIENT_ID; falling back to Supabase OAuth.'
+        )
+      }
+      return
+    }
 
+    const validClientId: string = googleClientId
     let isMounted = true
 
     async function initGoogle() {
@@ -84,7 +109,7 @@ export default function LoginPage() {
         rawNonceRef.current = rawNonce
 
         window.google.accounts.id.initialize({
-          client_id: googleClientId,
+          client_id: validClientId,
           callback: async (response) => {
             setIsSubmitting(true)
             setErrorMessage(null)
@@ -130,7 +155,7 @@ export default function LoginPage() {
     return () => {
       isMounted = false
     }
-  }, [googleClientId, mode, theme, signInWithGoogleIdToken])
+  }, [googleClientId, rawGoogleClientId, mode, theme, signInWithGoogleIdToken])
 
   if (isLoggedIn && !isPasswordRecovery) return <Navigate to={from} replace />
 
