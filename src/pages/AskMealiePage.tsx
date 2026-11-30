@@ -13,7 +13,6 @@ import TypingIndicator from '../components/ask-mealie/TypingIndicator'
 import QuickChips from '../components/ask-mealie/QuickChips'
 import ChatInput from '../components/ask-mealie/ChatInput'
 import { generateMealieAnswer } from '../components/ask-mealie/mealie-assistant'
-import { askMealie } from '../services/gemini'
 import { api } from '../services/api'
 import type { ChatAction, Pet } from '../types'
 import { generateId, loadFromStorage, saveToStorage } from '../utils/storage'
@@ -244,59 +243,10 @@ export default function AskMealiePage() {
           return
         }
       } catch {
-        // Fallback to client-side direct or local engine
+        // Fallback to backend rule engine or local assistant
       }
 
-      // 2. Try client-side direct Gemini API fallback
-      if (import.meta.env.VITE_GEMINI_API_KEY) {
-        try {
-          const petProfile = activePet
-            ? {
-                name: activePet.name,
-                species: activePet.species,
-                breed: activePet.breed || 'Pet',
-                ageMonths: (activePet.age || 1) * 12,
-                weightKg: activePet.weight || 10,
-                lifeStage: activePet.lifeStage,
-                neutered: activePet.neutered,
-                dailyCalorieTarget: activePet.dailyCalorieTarget,
-                dietaryPreference: activePet.dietaryPreference,
-                preferredFoods: activePet.preferredFoods,
-                avoidedFoods: activePet.avoidedFoods,
-              }
-            : undefined
-
-          const geminiText = await askMealie(chatHistory, trimmed, petProfile)
-          const isEmergency =
-            geminiText.toLowerCase().includes('emergency') ||
-            geminiText.toLowerCase().includes('poison') ||
-            geminiText.toLowerCase().includes('paws')
-
-          const mealieMsg: ExtendedChatMessage = {
-            id: generateId(),
-            role: 'mealie',
-            content: geminiText,
-            timestamp: new Date().toISOString(),
-            severity: isEmergency ? 'emergency' : 'info',
-            actions: isEmergency
-              ? [
-                  { label: '🚨 Find 24/7 Vet Clinic', type: 'link', value: '/#nearby-vets' },
-                  { label: '📞 Call PAWS Hotline: (02) 8475-1688', type: 'link', value: 'tel:0284751688' },
-                ]
-              : [
-                  { label: '🍲 Meal Tracker', type: 'link', value: '/meal-tracker' },
-                  { label: '📖 Food Library', type: 'link', value: '/food-library' },
-                ],
-          }
-          appendMealieMessage(mealieMsg)
-          setIsThinking(false)
-          return
-        } catch (geminiErr) {
-          console.warn('Gemini direct API call error, falling back to backend/rule engine', geminiErr)
-        }
-      }
-
-      // 3. Try calling backend rule-based API
+      // 2. Try calling backend rule-based API
       try {
         const res = await api.chatMealie(trimmed, activePet || undefined)
         const mealieMsg: ExtendedChatMessage = {

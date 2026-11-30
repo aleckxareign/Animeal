@@ -15,7 +15,6 @@ import {
 } from 'lucide-react'
 import type { Species, FoodCategory, ScanResult, Pet } from '../../types'
 import { api } from '../../services/api'
-import { scanLabel } from '../../services/gemini'
 import { supabaseStorage } from '../../services/supabase-storage'
 import { useToast } from '../../context/ToastContext'
 
@@ -338,45 +337,27 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
       const fallbackName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ') || 'Scanned Food'
 
       let scanRes: Partial<ScanResult> | null = null
+      let proxyErrorMsg: string | null = null
 
-      // 1. Try real server-side Gemini AI vision extraction proxy first
+      // 1. Try real server-side Gemini AI vision extraction proxy
       try {
         const proxyRes = await api.scanLabelProxy(base64, mimeType, activePet || undefined)
         if (proxyRes && (proxyRes.brand || proxyRes.product || proxyRes.productName || proxyRes.isFoodItem !== undefined)) {
           scanRes = proxyRes as Partial<ScanResult>
         }
       } catch (proxyErr) {
-        console.warn('Server-side scan proxy failed, attempting client-side fallback:', proxyErr)
-      }
-
-      // 2. Client-side scanLabel fallback if server proxy fails or returned empty
-      if (!scanRes) {
-        try {
-          const petProfile = activePet
-            ? {
-                name: activePet.name,
-                species: activePet.species,
-                breed: activePet.breed || 'Pet',
-                ageMonths: (activePet.age || 1) * 12,
-                weightKg: activePet.weight || 10,
-                lifeStage: activePet.lifeStage,
-                neutered: activePet.neutered,
-                dailyCalorieTarget: activePet.dailyCalorieTarget,
-                dietaryPreference: activePet.dietaryPreference,
-                preferredFoods: activePet.preferredFoods,
-                avoidedFoods: activePet.avoidedFoods,
-              }
+        console.warn('Server-side scan proxy failed:', proxyErr)
+        proxyErrorMsg =
+          proxyErr instanceof Error && proxyErr.message
+            ? proxyErr.message
             : null
-
-          scanRes = await scanLabel(base64, mimeType, petProfile)
-        } catch (clientErr) {
-          console.warn('Client-side scanLabel fallback failed:', clientErr)
-        }
       }
 
-      // 3. If both server proxy and client direct scan failed, report a real error (no mock/fake data!)
+      // 2. If server proxy failed or returned empty, report a real error (no mock/fake data!)
       if (!scanRes) {
-        const errorMsg = 'Could not analyze food label. Please ensure the image is clear and well-lit, or try again.'
+        const errorMsg = proxyErrorMsg
+          ? `AI scan failed: ${proxyErrorMsg}`
+          : 'Could not analyze food label. Please ensure the image is clear and well-lit, or try again.'
         setUploadError(errorMsg)
         addToast(errorMsg, 'error')
         setIsAnalyzing(false)
