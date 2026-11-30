@@ -34,21 +34,35 @@ if (!API_KEY) {
   console.error(red('✗ GEMINI_API_KEY not set in .env'))
   process.exit(1)
 }
-const ai = new GoogleGenAI({ apiKey: API_KEY })
-const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
-const VISION_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
+const ai = new GoogleGenAI({
+  apiKey: API_KEY,
+  httpOptions: {
+    retryOptions: { attempts: 1 },
+  },
+})
+const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+const VISION_MODELS = ['gemini-3.5-flash-lite']
 const MODEL = CHAT_MODELS[0]
+const CHAT_FIRST_CHUNK_TIMEOUT_MS = 4000
+const VISION_MODEL_TIMEOUT_MS = 12000
 
-function withTimeout<T>(promise: Promise<T>, ms: number, label = 'Gemini request'): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
-    }),
-  ]).finally(() => {
-    if (timer) clearTimeout(timer)
-  })
+const chatTtftsMs: number[] = []
+const chatTotalsMs: number[] = []
+const visionTotalsMs: number[] = []
+
+function createAttemptAbort(ms: number, label = 'Gemini request') {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(
+    () => controller.abort(new Error(`${label} timed out after ${ms}ms`)),
+    ms,
+  )
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+  }
+  return { signal: controller.signal, clearTimer, dispose: clearTimer }
 }
 
 type PetProfile = {
@@ -133,27 +147,46 @@ const DEFAULT_PET: PetProfile = {
   dailyCalorieTarget: 720,
 }
 
-// ─── Chat helper ───────────────────────────────────────────────
+// ─── Chat helper (streaming with TTFT tracking) ────────────────
 async function chat(userMessage: string, pet: PetProfile | null = DEFAULT_PET): Promise<string> {
   for (const m of CHAT_MODELS) {
+    const attempt = createAttemptAbort(CHAT_FIRST_CHUNK_TIMEOUT_MS, m)
+    const t0 = performance.now()
+    let ttftMs: number | null = null
+    let text = ''
     try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model: m,
-          contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-          config: {
-            systemInstruction: buildChatSystemPrompt(pet ?? undefined),
-            temperature: 0.3, // low temp for more deterministic guardrail tests
-            maxOutputTokens: 512,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          },
-        }),
-        7000,
-        m,
-      )
-      return response.text ?? ''
+      const stream = await ai.models.generateContentStream({
+        model: m,
+        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+        config: {
+          systemInstruction: buildChatSystemPrompt(pet ?? undefined),
+          temperature: 0.3, // low temp for more deterministic guardrail tests
+          maxOutputTokens: 512,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          abortSignal: attempt.signal,
+        },
+      })
+      for await (const chunk of stream) {
+        if (chunk.text) {
+          if (ttftMs === null) {
+            ttftMs = Math.round(performance.now() - t0)
+            attempt.clearTimer()
+          }
+          text += chunk.text
+        }
+      }
+      if (text) {
+        const totalMs = Math.round(performance.now() - t0)
+        if (ttftMs !== null) chatTtftsMs.push(ttftMs)
+        chatTotalsMs.push(totalMs)
+        console.log(dim(`\n     [stream ${m}] TTFT=${ttftMs}ms total=${totalMs}ms`))
+        return text
+      }
     } catch (err: unknown) {
+      if (text) return text
       if (m === CHAT_MODELS[CHAT_MODELS.length - 1]) throw err
+    } finally {
+      attempt.dispose()
     }
   }
   return ''
@@ -253,36 +286,39 @@ async function scanBase64(
   pet?: PetProfile | null,
 ): Promise<Record<string, unknown>> {
   for (const m of VISION_MODELS) {
+    const attempt = createAttemptAbort(VISION_MODEL_TIMEOUT_MS, m)
+    const t0 = performance.now()
     try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model: m,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                { inlineData: { mimeType, data: base64 } },
-                { text: buildScanPrompt(pet) },
-              ],
-            },
-          ],
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: SCAN_RESPONSE_SCHEMA,
-            temperature: 0,
-            maxOutputTokens: 1200,
-            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      const response = await ai.models.generateContent({
+        model: m,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType, data: base64 } },
+              { text: buildScanPrompt(pet) },
+            ],
           },
-        }),
-        12000,
-        m,
-      )
+        ],
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: SCAN_RESPONSE_SCHEMA,
+          temperature: 0,
+          maxOutputTokens: 1200,
+          mediaResolution: MediaResolution.MEDIA_RESOLUTION_MEDIUM,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          abortSignal: attempt.signal,
+        },
+      })
 
+      const totalMs = Math.round(performance.now() - t0)
+      visionTotalsMs.push(totalMs)
       const text = response.text ?? '{}'
       return JSON.parse(text)
     } catch (err: unknown) {
       if (m === VISION_MODELS[VISION_MODELS.length - 1]) throw err
+    } finally {
+      attempt.dispose()
     }
   }
   return {}
@@ -438,6 +474,17 @@ async function main() {
   // ── Summary ─────────────────────────────────────────────────
   console.log(cyan('\n── Summary ───────────────────────────────────\n'))
   console.log(`  ${green(`${passed} passed`)}  ${failed > 0 ? red(`${failed} failed`) : dim('0 failed')}`)
+  if (chatTtftsMs.length > 0) {
+    const sortedTtft = [...chatTtftsMs].sort((a, b) => a - b)
+    const avgTtft = Math.round(chatTtftsMs.reduce((a, b) => a + b, 0) / chatTtftsMs.length)
+    const medianTtft = sortedTtft[Math.floor(sortedTtft.length / 2)]
+    const avgTotal = Math.round(chatTotalsMs.reduce((a, b) => a + b, 0) / chatTotalsMs.length)
+    console.log(dim(`  Ask Mealie Stream: median TTFT=${medianTtft}ms, avg TTFT=${avgTtft}ms, avg total=${avgTotal}ms (n=${chatTtftsMs.length})`))
+  }
+  if (visionTotalsMs.length > 0) {
+    const avgVision = Math.round(visionTotalsMs.reduce((a, b) => a + b, 0) / visionTotalsMs.length)
+    console.log(dim(`  Food Scanner Vision (MEDIUM): avg=${avgVision}ms (n=${visionTotalsMs.length})`))
+  }
   console.log()
 
   process.exit(failed > 0 ? 1 : 0)

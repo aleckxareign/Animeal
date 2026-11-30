@@ -13,20 +13,11 @@ import {
   AlertCircle,
 } from 'lucide-react'
 import type { Species, FoodCategory, ScanResult, Pet, LabelRejectionReason } from '../../types'
-import { api } from '../../services/api'
-import { analyzeLabelText, scanLabel } from '../../services/gemini'
-import { runLocalOcr, warmOcrWorker } from '../../services/ocr'
+import { api, getProxyStatus } from '../../services/api'
+import { scanLabel } from '../../services/gemini'
 import { supabaseStorage } from '../../services/supabase-storage'
 import { useToast } from '../../context/ToastContext'
 import { sanitizeScannedNutrition } from '../../utils/calories'
-import { parseNutritionFromOcrText } from '../../utils/ocr-parser'
-
-let scanProxyAvailable: boolean | null = null
-
-function isUnreachableProxyError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err)
-  return /Failed to fetch|NetworkError|Unexpected non-JSON API response|ECONNREFUSED/i.test(msg)
-}
 
 export type ScannedFoodData = ScanResult & {
   species: Species
@@ -61,7 +52,6 @@ export default function ScannerUpload({
   const [isAnalyzing, setIsAnalyzing] = useState(false)
   const { addToast } = useToast()
 
-  const cameraInputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -109,9 +99,8 @@ export default function ScannerUpload({
     }
   }
 
-  // Preload Tesseract OCR worker while user is on upload screen; clean up camera on unmount
+  // Clean up camera stream on unmount
   useEffect(() => {
-    warmOcrWorker()
     return () => {
       stopCamera()
     }
@@ -178,7 +167,7 @@ export default function ScannerUpload({
 
       ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh)
 
-      // Export lossless PNG so processFile performs only one lossy JPEG encode
+      // Export directly as JPEG so processFile avoids decoding a multi-MB lossless PNG
       canvas.toBlob(
         (blob) => {
           if (!blob) {
@@ -187,15 +176,16 @@ export default function ScannerUpload({
             return
           }
 
-          const file = new File([blob], `label-capture-${Date.now()}.png`, {
-            type: 'image/png',
+          const file = new File([blob], `label-capture-${Date.now()}.jpg`, {
+            type: 'image/jpeg',
           })
 
           handleCloseCamera()
           setIsCapturing(false)
           processFile(file)
         },
-        'image/png',
+        'image/jpeg',
+        0.85,
       )
     } catch (err) {
       console.error('Snapshot capture error:', err)
@@ -204,11 +194,11 @@ export default function ScannerUpload({
     }
   }
 
-  // Resize/compress images on an HTML <canvas> (1600px max dimension, JPEG quality 0.88 for fast upload & crisp preview/fallback)
+  // Resize/compress images on an HTML <canvas> (1024px max dimension, JPEG quality 0.78 for fast Vision upload)
   const compressImage = (
     file: File | Blob,
-    maxDimension = 1600,
-    quality = 0.88
+    maxDimension = 1024,
+    quality = 0.78
   ): Promise<{ base64: string; mimeType: string; dataUrl: string; blob: Blob }> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
@@ -484,22 +474,22 @@ export default function ScannerUpload({
     setUploadError(null)
     setIsAnalyzing(true)
 
-    let scanStarted = false
-    let abortController: AbortController | null = null
+    const abortController = new AbortController()
+    const instantPreviewUrl = URL.createObjectURL(file)
+    const scanId = onScanBegin(instantPreviewUrl, abortController)
+    const scanStarted = true
+    let scheduledSuccessRevoke = false
 
     try {
-      // Compress/resize on canvas (1600px max dimension, JPEG quality 0.88) for preview, storage, and Vision fallback
-      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 1600, 0.88)
-
-      abortController = new AbortController()
-      const scanId = onScanBegin(dataUrl, abortController)
-      scanStarted = true
+      // Compress/resize on canvas (1024px max dimension, JPEG quality 0.78) after transitioning to ScanningAnimation
+      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 1024, 0.78)
+      if (abortController.signal.aborted) return
 
       // Upload compressed image to Supabase Storage in the background (never blocks results)
       void supabaseStorage
         .uploadImage(blob, 'food-labels', 'scans')
         .then((cloudUrl) => {
-          if (!abortController?.signal.aborted && cloudUrl && /^https?:\/\//.test(cloudUrl)) {
+          if (!abortController.signal.aborted && cloudUrl && /^https?:\/\//.test(cloudUrl)) {
             onImageUploaded?.(cloudUrl, scanId)
           }
         })
@@ -512,7 +502,7 @@ export default function ScannerUpload({
             name: activePet.name,
             species: activePet.species,
             breed: activePet.breed || 'Pet',
-            ageMonths: (activePet.age || 1) * 12,
+            ageMonths: Math.round((activePet.age || 1) * 12),
             weightKg: activePet.weight || 10,
             lifeStage: activePet.lifeStage,
             neutered: activePet.neutered,
@@ -525,72 +515,8 @@ export default function ScannerUpload({
 
       let scanRes: Partial<ScanResult> | null = null
 
-      // Stage 1: Free local Tesseract.js OCR + deterministic nutrition regex parser
-      try {
-        const ocr = await runLocalOcr(file, abortController.signal)
-        if (abortController.signal.aborted) return
-
-        const parsedOcr = parseNutritionFromOcrText(ocr.text)
-
-        // Stage 2: Fast text-only Gemini analysis when local OCR clearly extracted a nutrition table
-        if (ocr.confidence >= 45 && parsedOcr.foundMacroCount >= 2) {
-          let textAiRes: Partial<ScanResult> | null = null
-
-          if (scanProxyAvailable !== false) {
-            try {
-              const proxyTextRes = await api.analyzeLabelTextProxy(
-                ocr.text,
-                parsedOcr as unknown as Record<string, unknown>,
-                activePet || undefined,
-                abortController.signal
-              )
-              if (proxyTextRes && (proxyTextRes.brand || proxyTextRes.product || proxyTextRes.isFoodItem !== undefined)) {
-                scanProxyAvailable = true
-                textAiRes = proxyTextRes as Partial<ScanResult>
-              }
-            } catch (proxyTextErr) {
-              if (abortController.signal.aborted) return
-              if (isUnreachableProxyError(proxyTextErr)) {
-                scanProxyAvailable = false
-              }
-              console.warn('Server-side analyze-text proxy failed, trying client-side fallback:', proxyTextErr)
-            }
-          }
-
-          if (!textAiRes && !abortController.signal.aborted) {
-            try {
-              textAiRes = await analyzeLabelText(ocr.text, parsedOcr, petProfile, abortController.signal)
-            } catch (clientTextErr) {
-              if (abortController.signal.aborted) return
-              console.warn('Client-side analyzeLabelText fallback failed:', clientTextErr)
-            }
-          }
-
-          if (textAiRes) {
-            // Anchor deterministic OCR numbers so Gemini cannot drift printed digits
-            scanRes = {
-              ...textAiRes,
-              crudeProteinPct: parsedOcr.crudeProteinPct ?? textAiRes.crudeProteinPct,
-              crudeFatPct: parsedOcr.crudeFatPct ?? textAiRes.crudeFatPct,
-              crudeFiberPct: parsedOcr.crudeFiberPct ?? textAiRes.crudeFiberPct,
-              moisturePct: parsedOcr.moisturePct ?? textAiRes.moisturePct,
-              caloriesPer100g: parsedOcr.caloriesPer100g ?? textAiRes.caloriesPer100g,
-              packageWeight: parsedOcr.packageWeight ?? textAiRes.packageWeight,
-              price: parsedOcr.price ?? textAiRes.price,
-              rawNutritionText:
-                (typeof textAiRes.rawNutritionText === 'string' && textAiRes.rawNutritionText.trim()) ||
-                parsedOcr.matchedLines.join('\n') ||
-                ocr.text.trim().slice(0, 600),
-            }
-          }
-        }
-      } catch (ocrErr) {
-        if (abortController.signal.aborted) return
-        console.warn('Local Tesseract OCR skipped/failed, falling back to Gemini Vision:', ocrErr)
-      }
-
-      // Stage 3: Gemini Vision fallback for glossy/curved/non-English bags or rejected front-of-pack photos
-      if (!scanRes && !abortController.signal.aborted && scanProxyAvailable !== false) {
+      // Route directly to Gemini Vision (server proxy -> client SDK fallback)
+      if (getProxyStatus() !== 'unavailable') {
         try {
           const proxyRes = await api.scanLabelProxy(
             base64,
@@ -599,14 +525,10 @@ export default function ScannerUpload({
             abortController.signal
           )
           if (proxyRes && (proxyRes.brand || proxyRes.product || proxyRes.productName || proxyRes.isFoodItem !== undefined)) {
-            scanProxyAvailable = true
             scanRes = proxyRes as Partial<ScanResult>
           }
         } catch (proxyErr) {
           if (abortController.signal.aborted) return
-          if (isUnreachableProxyError(proxyErr)) {
-            scanProxyAvailable = false
-          }
           console.warn('Server-side scan proxy failed, attempting client-side fallback:', proxyErr)
         }
       }
@@ -622,7 +544,7 @@ export default function ScannerUpload({
 
       if (abortController.signal.aborted) return
 
-      // If both local OCR + text AI and Gemini Vision failed, report a real error (no mock/fake data!)
+      // If Gemini Vision failed, report a real error (no mock/fake data!)
       if (!scanRes) {
         onScanError('Could not analyze food label. Please ensure the image is clear and well-lit, or try again.')
         return
@@ -630,8 +552,10 @@ export default function ScannerUpload({
 
       const mappedData = mapScanResultToScannedData(scanRes, fallbackName, dataUrl, petSpecies)
       onScanSuccess(mappedData, dataUrl)
+      scheduledSuccessRevoke = true
+      window.setTimeout(() => URL.revokeObjectURL(instantPreviewUrl), 1000)
     } catch (err: unknown) {
-      if (abortController?.signal.aborted) return
+      if (abortController.signal.aborted) return
       console.error('Processing image error:', err)
       const errorMsg = err instanceof Error ? err.message : 'Failed to process image.'
       if (scanStarted) {
@@ -640,6 +564,10 @@ export default function ScannerUpload({
         setUploadError(errorMsg)
         addToast(errorMsg, 'error')
         setIsAnalyzing(false)
+      }
+    } finally {
+      if (!scheduledSuccessRevoke) {
+        URL.revokeObjectURL(instantPreviewUrl)
       }
     }
   }
@@ -731,16 +659,6 @@ export default function ScannerUpload({
               <Camera className="h-4 w-4" />
               <span>Open Camera</span>
             </button>
-
-            {/* Hidden native input fallback for devices where user wants camera roll */}
-            <input
-              ref={cameraInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={handleFileChange}
-            />
           </div>
         </div>
 

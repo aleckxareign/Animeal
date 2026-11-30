@@ -309,10 +309,16 @@ function makeScannedFood(overrides: Partial<ScannedFoodData>): ScannedFoodData {
     assert.ok(src.includes('temperature: 0'), `${name} must use temperature: 0 for vision OCR`)
     assert.ok(src.includes('maxOutputTokens: 1200'), `${name} must allow maxOutputTokens: 1200`)
     assert.ok(src.includes('VISION_MODEL_TIMEOUT_MS = 12000'), `${name} must set VISION_MODEL_TIMEOUT_MS = 12000`)
+    assert.ok(src.includes('MEDIA_RESOLUTION_MEDIUM'), `${name} must use MEDIA_RESOLUTION_MEDIUM for fast vision scans`)
+    assert.ok(src.includes('enforceReadableLabelGate'), `${name} must enforce readable nutrition label gate post-parse`)
     assert.ok(src.includes('analyze-text') || src.includes('analyzeLabelText'), `${name} must expose text-only analysis`)
     assert.ok(
-      /'gemini-flash-lite-latest'[\s,]+'gemini-3\.5-flash-lite'/.test(src),
-      `${name} must prioritize gemini-flash-lite-latest`,
+      /VISION_MODELS\s*=\s*\[\s*'gemini-3\.5-flash-lite'\s*,?\s*\]/.test(src),
+      `${name} must use single fast VISION_MODELS = ['gemini-3.5-flash-lite']`,
+    )
+    assert.ok(
+      /'gemini-3\.5-flash-lite'[\s,]+'gemini-3\.1-flash-lite'/.test(src),
+      `${name} must use deduplicated CHAT_MODELS cascade ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']`,
     )
     assert.ok(src.includes('Philippine Pesos'), `${name} must restrict price extraction to PHP only`)
   }

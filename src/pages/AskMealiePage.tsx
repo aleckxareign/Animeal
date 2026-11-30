@@ -14,7 +14,7 @@ import QuickChips from '../components/ask-mealie/QuickChips'
 import ChatInput from '../components/ask-mealie/ChatInput'
 import { generateMealieAnswer } from '../components/ask-mealie/mealie-assistant'
 import { askMealieStream } from '../services/gemini'
-import { api } from '../services/api'
+import { api, getProxyStatus } from '../services/api'
 import type { ChatAction, Pet } from '../types'
 import { generateId, loadFromStorage, saveToStorage } from '../utils/storage'
 
@@ -287,46 +287,34 @@ export default function AskMealiePage() {
         )
       }
 
-      // 1. Try streaming server-side Gemini AI proxy first (abortable 6s first-chunk timeout)
-      const proxyController = new AbortController()
-      activeStreamAbortRef.current = proxyController
-      let proxyFirstChunkTimer: number | undefined = window.setTimeout(
-        () => proxyController.abort(),
-        6000
-      )
-      try {
-        const proxyRes = await api.chatGeminiProxyStream(
-          trimmed,
-          chatHistory,
-          activePet || undefined,
-          (chunk) => {
-            if (proxyFirstChunkTimer !== undefined) {
-              window.clearTimeout(proxyFirstChunkTimer)
-              proxyFirstChunkTimer = undefined
-            }
-            pushStreamChunk(chunk)
-          },
-          proxyController.signal
-        )
+      // 1. Try streaming server-side Gemini AI proxy first (4.5s first-chunk timeout in api.ts; 0ms skip if unavailable)
+      if (getProxyStatus() !== 'unavailable') {
+        const proxyController = new AbortController()
+        activeStreamAbortRef.current = proxyController
+        try {
+          const proxyRes = await api.chatGeminiProxyStream(
+            trimmed,
+            chatHistory,
+            activePet || undefined,
+            (chunk) => pushStreamChunk(chunk),
+            proxyController.signal
+          )
 
-        if (proxyRes?.reply) {
-          finalizeStreamMessage(proxyRes.reply, proxyRes.timestamp)
-          setIsStreaming(false)
-          setIsThinking(false)
-          activeStreamAbortRef.current = null
-          return
-        }
-      } catch {
-        // Only fall back if no tokens have streamed yet
-        if (streamingMsgId) {
-          setIsStreaming(false)
-          setIsThinking(false)
-          activeStreamAbortRef.current = null
-          return
-        }
-      } finally {
-        if (proxyFirstChunkTimer !== undefined) {
-          window.clearTimeout(proxyFirstChunkTimer)
+          if (proxyRes?.reply) {
+            finalizeStreamMessage(proxyRes.reply, proxyRes.timestamp)
+            setIsStreaming(false)
+            setIsThinking(false)
+            activeStreamAbortRef.current = null
+            return
+          }
+        } catch {
+          // Only fall back if no tokens have streamed yet
+          if (streamingMsgId) {
+            setIsStreaming(false)
+            setIsThinking(false)
+            activeStreamAbortRef.current = null
+            return
+          }
         }
       }
 
@@ -340,7 +328,7 @@ export default function AskMealiePage() {
                 name: activePet.name,
                 species: activePet.species,
                 breed: activePet.breed || 'Pet',
-                ageMonths: (activePet.age || 1) * 12,
+                ageMonths: Math.round((activePet.age || 1) * 12),
                 weightKg: activePet.weight || 10,
                 lifeStage: activePet.lifeStage,
                 neutered: activePet.neutered,
@@ -375,20 +363,30 @@ export default function AskMealiePage() {
         }
       }
 
-      // 3. Try calling backend rule-based API
-      try {
-        const res = await api.chatMealie(trimmed, activePet || undefined)
-        const mealieMsg: ExtendedChatMessage = {
-          id: generateId(),
-          role: 'mealie',
-          content: res.content,
-          timestamp: res.timestamp || new Date().toISOString(),
-          severity: res.severity,
-          actions: res.actions,
+      // 3. Try calling backend rule-based API (skip when proxy is known unavailable)
+      if (getProxyStatus() !== 'unavailable') {
+        try {
+          const res = await api.chatMealie(trimmed, activePet || undefined)
+          const mealieMsg: ExtendedChatMessage = {
+            id: generateId(),
+            role: 'mealie',
+            content: res.content,
+            timestamp: res.timestamp || new Date().toISOString(),
+            severity: res.severity,
+            actions: res.actions,
+          }
+          appendMealieMessage(mealieMsg)
+          setIsStreaming(false)
+          setIsThinking(false)
+          activeStreamAbortRef.current = null
+          return
+        } catch {
+          // Fall through to local rule engine
         }
-        appendMealieMessage(mealieMsg)
-      } catch {
-        // 4. Fallback to local rule engine
+      }
+
+      // 4. Fallback to local rule engine
+      try {
         const response = generateMealieAnswer(trimmed, activePet)
         const mealieMsg: ExtendedChatMessage = {
           id: generateId(),

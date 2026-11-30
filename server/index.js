@@ -156,7 +156,7 @@ const defaultDb = {
       species: 'dog',
       breed: 'Golden Retriever',
       weight: 12,
-      age: 24,
+      age: 2,
       neutered: true,
       lifeStage: 'adult',
       avatarEmoji: '🐕',
@@ -346,7 +346,7 @@ app.post('/api/pets', (req, res) => {
     species: species || 'dog',
     breed: breed || 'Mixed Breed',
     weight: weightNum,
-    age: Number(age) || 12,
+    age: Number(age) || 1,
     neutered: Boolean(neutered),
     sex: ['male', 'female'].includes(req.body.sex) ? req.body.sex : 'unknown',
     lifeStage: lifeStage || 'adult',
@@ -822,20 +822,127 @@ function getGeminiClient() {
 
 // Note: gemini-2.5-flash / gemini-2.5-flash-lite return 404 NOT_FOUND for new API keys,
 // and Gemini 3.x models reject thinkingBudget: 0 (400) in favor of ThinkingLevel.MINIMAL.
-const CHAT_MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
-const VISION_MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
-const CHAT_MODEL_TIMEOUT_MS = 3500
+const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+const VISION_MODELS = ['gemini-3.5-flash-lite']
+const CHAT_FIRST_CHUNK_TIMEOUT_MS = 4000
 const TEXT_ANALYZE_TIMEOUT_MS = 5000
 const VISION_MODEL_TIMEOUT_MS = 12000
 
-function withTimeout(promise, ms, label = 'Gemini request') {
-  let timer
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
-    }),
-  ]).finally(() => clearTimeout(timer))
+function createAttemptAbort(ms, label = 'Gemini request', externalSignal) {
+  const controller = new AbortController()
+  if (externalSignal?.aborted) {
+    controller.abort(externalSignal.reason ?? new Error(`${label} aborted`))
+  }
+
+  let timer = setTimeout(() => {
+    controller.abort(new Error(`${label} timed out after ${ms}ms`))
+  }, ms)
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason ?? new Error(`${label} aborted`))
+  }
+  if (externalSignal && !externalSignal.aborted) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+  }
+
+  const dispose = () => {
+    clearTimer()
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort)
+    }
+  }
+
+  return { signal: controller.signal, clearTimer, dispose }
+}
+
+function formatServerPetAge(pet) {
+  let months = 12
+  if (typeof pet?.ageMonths === 'number' && Number.isFinite(pet.ageMonths) && pet.ageMonths > 0) {
+    months = Math.round(pet.ageMonths)
+  } else if (typeof pet?.age === 'number' && Number.isFinite(pet.age) && pet.age > 0) {
+    months = Math.round(pet.age * 12)
+  }
+  if (months < 12) {
+    return `${months} ${months === 1 ? 'month' : 'months'}`
+  }
+  const years = Number((months / 12).toFixed(1))
+  return `${years} ${years === 1 ? 'year' : 'years'} (${months} months)`
+}
+
+/**
+ * Enforce strict nutrition label gating post-parse so front-of-pack, blurry, cropped,
+ * or non-food photos never slip through with fabricated/0% macro values.
+ */
+function enforceReadableLabelGate(parsed) {
+  if (
+    !parsed ||
+    parsed.isFoodItem === false ||
+    parsed.detectedCategory === 'unrelated_image' ||
+    parsed.labelRejectionReason === 'not_food'
+  ) {
+    return {
+      ...(parsed || {}),
+      isFoodItem: false,
+      detectedCategory: 'unrelated_image',
+      hasGuaranteedAnalysis: false,
+      hasReadableNutritionLabel: false,
+      labelRejectionReason: 'not_food',
+      rawNutritionText: '',
+      caloriesPer100g: null,
+      crudeProteinPct: null,
+      crudeFatPct: null,
+      crudeFiberPct: null,
+      moisturePct: null,
+      suitability: 'unknown',
+      ingredients: [],
+    }
+  }
+
+  const hasPositiveMacro = [
+    parsed.crudeProteinPct,
+    parsed.crudeFatPct,
+    parsed.crudeFiberPct,
+    parsed.moisturePct,
+    parsed.caloriesPer100g,
+  ].some((v) => typeof v === 'number' && Number.isFinite(v) && v > 0)
+
+  const unreadable =
+    parsed.hasReadableNutritionLabel !== true ||
+    parsed.hasGuaranteedAnalysis === false ||
+    parsed.detectedCategory === 'front_of_pack_no_label' ||
+    parsed.labelRejectionReason != null ||
+    !hasPositiveMacro
+
+  if (unreadable) {
+    const reason =
+      parsed.labelRejectionReason ??
+      (parsed.detectedCategory === 'front_of_pack_no_label' ? 'front_of_pack' : 'blurry_or_glare')
+    return {
+      ...parsed,
+      isFoodItem: true,
+      detectedCategory: reason === 'front_of_pack' ? 'front_of_pack_no_label' : 'pet_food_label',
+      hasGuaranteedAnalysis: false,
+      hasReadableNutritionLabel: false,
+      labelRejectionReason: reason,
+      rawNutritionText: '',
+      caloriesPer100g: null,
+      crudeProteinPct: null,
+      crudeFatPct: null,
+      crudeFiberPct: null,
+      moisturePct: null,
+      suitability: 'unknown',
+      ingredients: [],
+    }
+  }
+
+  return parsed
 }
 
 const SCAN_RESPONSE_SCHEMA = {
@@ -939,7 +1046,7 @@ function buildServerMealiePrompt(pet) {
 - Name: ${pet.name || 'Pet'}
 - Species: ${pet.species || 'dog'}
 - Breed: ${pet.breed || 'Mixed'}
-- Age: ${pet.age ? `${pet.age} years` : pet.ageMonths ? `${pet.ageMonths} months` : '1 year'}
+- Age: ${formatServerPetAge(pet)}
 - Weight: ${pet.weight || pet.weightKg || '5'} kg${pet.lifeStage ? `\n- Life stage: ${pet.lifeStage}` : ''}${pet.neutered !== undefined ? `\n- Neutered: ${pet.neutered ? 'Yes' : 'No'}` : ''}${pet.dailyCalorieTarget ? `\n- Daily calorie target: ${pet.dailyCalorieTarget} kcal` : ''}${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `\n- Dietary preference: ${pet.dietaryPreference.replace('_', ' ')}` : ''}${pet.preferredFoods?.length ? `\n- Preferred/favorite foods: ${Array.isArray(pet.preferredFoods) ? pet.preferredFoods.join(', ') : pet.preferredFoods}` : ''}${pet.avoidedFoods?.length ? `\n- Foods to avoid: ${Array.isArray(pet.avoidedFoods) ? pet.avoidedFoods.join(', ') : pet.avoidedFoods}` : ''}
 Always tailor portion sizes, food choices, and recommendations to this pet's exact profile. Respect their dietary preferences and avoid suggesting foods they dislike.`
     : '\nNo active pet profile is provided. Give general safe pet nutrition advice. Before estimating specific portions or calorie targets, ask the user what species and approximate weight their pet is. NEVER assume a placeholder pet name like "Bantay" or any default profile.'
@@ -1006,47 +1113,42 @@ app.post('/api/ai/chat', async (req, res) => {
     },
   ]
 
-  const config = {
+  const baseConfig = {
     systemInstruction: buildServerMealiePrompt(pet),
     temperature: 0.4,
-    topP: 0.9,
     maxOutputTokens: 450,
     thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
 
-  let clientAborted = false
+  const requestController = new AbortController()
   res.on('close', () => {
     if (!res.writableEnded) {
-      clientAborted = true
+      requestController.abort(new Error('Client closed connection'))
     }
   })
 
   let lastErr = null
   for (const model of CHAT_MODELS) {
-    if (clientAborted) return
+    if (requestController.signal.aborted) return
+    const attempt = createAttemptAbort(CHAT_FIRST_CHUNK_TIMEOUT_MS, model, requestController.signal)
     try {
       if (isStreamRequested) {
-        const stream = await withTimeout(
-          ai.models.generateContentStream({
-            model,
-            contents,
-            config,
-          }),
-          CHAT_MODEL_TIMEOUT_MS,
-          model
-        )
+        const stream = await ai.models.generateContentStream({
+          model,
+          contents,
+          config: {
+            ...baseConfig,
+            abortSignal: attempt.signal,
+          },
+        })
 
-        const iterator = stream[Symbol.asyncIterator]()
         let started = false
-        while (true) {
-          if (clientAborted) return
-          const nextStep = started
-            ? await iterator.next()
-            : await withTimeout(iterator.next(), CHAT_MODEL_TIMEOUT_MS, `${model} first token`)
-          if (nextStep.done) break
-          const text = nextStep.value?.text
+        for await (const chunk of stream) {
+          if (requestController.signal.aborted) return
+          const text = chunk?.text
           if (!text) continue
           if (!started) {
+            attempt.clearTimer()
             started = true
             res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
             res.setHeader('Cache-Control', 'no-cache, no-transform')
@@ -1064,15 +1166,14 @@ app.post('/api/ai/chat', async (req, res) => {
         continue
       }
 
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents,
-          config,
-        }),
-        CHAT_MODEL_TIMEOUT_MS,
-        model
-      )
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        config: {
+          ...baseConfig,
+          abortSignal: attempt.signal,
+        },
+      })
 
       if (response.text) {
         return res.json({ reply: response.text, role: 'mealie', timestamp: new Date().toISOString() })
@@ -1087,6 +1188,8 @@ app.post('/api/ai/chat', async (req, res) => {
         return
       }
       continue
+    } finally {
+      attempt.dispose()
     }
   }
 
@@ -1131,6 +1234,7 @@ app.post('/api/ai/scan', async (req, res) => {
 - Name: ${pet.name || 'Pet'}
 - Species: ${pet.species || 'dog'}
 - Breed: ${pet.breed || 'Mixed'}
+- Age: ${formatServerPetAge(pet)}
 - Life stage: ${pet.lifeStage || 'adult'}
 - Weight: ${pet.weight || pet.weightKg || 5} kg
 ${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `- Dietary preference: ${pet.dietaryPreference.replace('_', ' ')}\n` : ''}${pet.preferredFoods?.length ? `- Preferred foods: ${Array.isArray(pet.preferredFoods) ? pet.preferredFoods.join(', ') : pet.preferredFoods}\n` : ''}${pet.avoidedFoods?.length ? `- Avoided foods: ${Array.isArray(pet.avoidedFoods) ? pet.avoidedFoods.join(', ') : pet.avoidedFoods}\n` : ''}
@@ -1214,39 +1318,49 @@ Return ONLY a valid JSON object (no markdown, no backticks, no code fence).`
       },
     ]
 
-    const config = {
+    const requestController = new AbortController()
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        requestController.abort(new Error('Client closed connection'))
+      }
+    })
+
+    const baseConfig = {
       responseMimeType: 'application/json',
       responseSchema: SCAN_RESPONSE_SCHEMA,
       temperature: 0,
       maxOutputTokens: 1200,
-      mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+      mediaResolution: MediaResolution.MEDIA_RESOLUTION_MEDIUM,
       thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     }
 
     let lastErr = null
     for (const model of VISION_MODELS) {
+      if (requestController.signal.aborted) return
+      const attempt = createAttemptAbort(VISION_MODEL_TIMEOUT_MS, model, requestController.signal)
       try {
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model,
-            contents,
-            config,
-          }),
-          VISION_MODEL_TIMEOUT_MS,
-          model
-        )
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            ...baseConfig,
+            abortSignal: attempt.signal,
+          },
+        })
 
         const finishReason = response.candidates?.[0]?.finishReason
         if (finishReason === 'MAX_TOKENS') {
           console.warn(`[scan] ${model} truncated at MAX_TOKENS`)
         }
         const text = response.text || '{}'
-        const parsed = JSON.parse(text)
+        const parsed = enforceReadableLabelGate(JSON.parse(text))
         return res.json(parsed)
       } catch (modelErr) {
         console.warn(`[scan] ${model} failed:`, modelErr instanceof Error ? modelErr.message : modelErr)
         lastErr = modelErr
         continue
+      } finally {
+        attempt.dispose()
       }
     }
 
@@ -1276,7 +1390,7 @@ app.post('/api/ai/analyze-text', async (req, res) => {
   }
 
   const petCtx = pet
-    ? `\nActive pet profile: ${pet.name || 'Pet'} (${pet.species || 'dog'}, ${pet.breed || 'Mixed'}, ${pet.lifeStage || 'adult'}, ${pet.weight || pet.weightKg || 5} kg${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `, prefers ${pet.dietaryPreference.replace('_', ' ')}` : ''}${Array.isArray(pet.avoidedFoods) && pet.avoidedFoods.length ? `, avoids: ${pet.avoidedFoods.join(', ')}` : ''}). Evaluate suitability specifically for this pet.`
+    ? `\nActive pet profile: ${pet.name || 'Pet'} (${pet.species || 'dog'}, ${pet.breed || 'Mixed'}, ${formatServerPetAge(pet)}, ${pet.lifeStage || 'adult'}, ${pet.weight || pet.weightKg || 5} kg${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `, prefers ${pet.dietaryPreference.replace('_', ' ')}` : ''}${Array.isArray(pet.avoidedFoods) && pet.avoidedFoods.length ? `, avoids: ${pet.avoidedFoods.join(', ')}` : ''}). Evaluate suitability specifically for this pet.`
     : '\nNo active pet profile. Evaluate general dog/cat safety and note in suitabilityNote that registering a pet profile enables personalized checks.'
 
   const hintsBlock = ocrHints ? `\nPre-parsed deterministic values (treat printed anchors as authoritative unless unit conversion such as per-serving applies):\n${JSON.stringify(ocrHints)}` : ''
@@ -1299,7 +1413,7 @@ ${ocrText.trim()}
 """`
 
   try {
-    const config = {
+    const baseConfig = {
       responseMimeType: 'application/json',
       responseSchema: SCAN_RESPONSE_SCHEMA,
       temperature: 0,
@@ -1309,16 +1423,16 @@ ${ocrText.trim()}
 
     let lastErr = null
     for (const model of CHAT_MODELS) {
+      const attempt = createAttemptAbort(TEXT_ANALYZE_TIMEOUT_MS, model)
       try {
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model,
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            config,
-          }),
-          TEXT_ANALYZE_TIMEOUT_MS,
-          model
-        )
+        const response = await ai.models.generateContent({
+          model,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config: {
+            ...baseConfig,
+            abortSignal: attempt.signal,
+          },
+        })
 
         const finishReason = response.candidates?.[0]?.finishReason
         if (finishReason === 'MAX_TOKENS') {
@@ -1330,6 +1444,8 @@ ${ocrText.trim()}
         console.warn(`[analyze-text] ${model} failed:`, modelErr instanceof Error ? modelErr.message : modelErr)
         lastErr = modelErr
         continue
+      } finally {
+        attempt.dispose()
       }
     }
 

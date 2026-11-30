@@ -1,8 +1,8 @@
 /**
  * gemini.ts – Thin wrapper around the @google/genai SDK.
  *
- * ► Chat  – askMealie()   → Taglish pet-nutrition assistant
- * ► Scan  – scanLabel()   → Multimodal food-packaging analyser
+ * ► Chat  – askMealieStream() → Taglish pet-nutrition assistant (streaming)
+ * ► Scan  – scanLabel()       → Multimodal food-packaging analyser
  *
  * All Gemini calls happen client-side via the browser SDK so we
  * don't need a Node backend for the prototype.  The API key is
@@ -38,42 +38,68 @@ function getClient(): GoogleGenAI {
 // ─── Model config ──────────────────────────────────────────────
 // Note: gemini-2.5-flash / gemini-2.5-flash-lite return 404 NOT_FOUND for new API keys,
 // and Gemini 3.x models reject thinkingBudget: 0 (400) in favor of ThinkingLevel.MINIMAL.
-// gemini-3.5-flash-lite + ThinkingLevel.MINIMAL gives the lowest latency (~650ms TTFT).
+// gemini-3.5-flash-lite + ThinkingLevel.MINIMAL gives the lowest latency (~550-650ms TTFT).
 const CHAT_MODELS = [
-  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
 ]
 const VISION_MODELS = [
-  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
 ]
-const CHAT_MODEL_TIMEOUT_MS = 3500
+const CHAT_FIRST_CHUNK_TIMEOUT_MS = 4000
 const TEXT_ANALYZE_TIMEOUT_MS = 5000
 const VISION_MODEL_TIMEOUT_MS = 12000
 
-function withTimeout<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
-  if (signal?.aborted) {
-    return Promise.reject(new DOMException('Request aborted', 'AbortError'))
+function createAttemptAbort(ms: number, label: string, callerSignal?: AbortSignal) {
+  const controller = new AbortController()
+  if (callerSignal?.aborted) {
+    controller.abort(callerSignal.reason ?? new DOMException('Request aborted', 'AbortError'))
   }
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let onAbort: (() => void) | undefined
-  const guard = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Gemini request timed out after ${ms}ms`)), ms)
-    if (signal) {
-      onAbort = () => reject(new DOMException('Request aborted', 'AbortError'))
-      signal.addEventListener('abort', onAbort, { once: true })
+
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(
+    () => controller.abort(new Error(`${label} timed out after ${ms}ms`)),
+    ms,
+  )
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason ?? new DOMException('Request aborted', 'AbortError'))
+  }
+  if (callerSignal && !callerSignal.aborted) {
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+  }
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
     }
-  })
-  return Promise.race([promise, guard]).finally(() => {
-    if (timer) clearTimeout(timer)
-    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
-  })
+  }
+
+  const dispose = () => {
+    clearTimer()
+    if (callerSignal) {
+      callerSignal.removeEventListener('abort', onCallerAbort)
+    }
+  }
+
+  return { signal: controller.signal, clearTimer, dispose }
+}
+
+function formatPetAgeFromMonths(ageMonths?: number): string {
+  const months = typeof ageMonths === 'number' && Number.isFinite(ageMonths) && ageMonths > 0
+    ? Math.round(ageMonths)
+    : 12
+  if (months < 12) {
+    return `${months} ${months === 1 ? 'month' : 'months'}`
+  }
+  const years = Number((months / 12).toFixed(1))
+  return `${years} ${years === 1 ? 'year' : 'years'} (${months} months)`
 }
 
 // ─── System prompt (Ask Mealie) ────────────────────────────────
 function buildChatSystemPrompt(pet?: PetProfile): string {
   const petCtx = pet
-    ? `\nActive pet profile:\n- Name: ${pet.name}\n- Species: ${pet.species}\n- Breed: ${pet.breed}\n- Age: ${pet.ageMonths} months\n- Weight: ${pet.weightKg} kg${pet.lifeStage ? `\n- Life stage: ${pet.lifeStage}` : ''}${pet.neutered !== undefined ? `\n- Neutered: ${pet.neutered ? 'Yes' : 'No'}` : ''}${pet.dailyCalorieTarget ? `\n- Daily calorie target: ${pet.dailyCalorieTarget} kcal` : ''}${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `\n- Dietary preference: ${pet.dietaryPreference.replace('_', ' ')}` : ''}${pet.preferredFoods?.length ? `\n- Preferred/favorite foods: ${pet.preferredFoods.join(', ')}` : ''}${pet.avoidedFoods?.length ? `\n- Foods to avoid: ${pet.avoidedFoods.join(', ')}` : ''}\nAlways tailor portion sizes, food choices, and recommendations to this pet's specific needs. Respect their dietary preferences and avoid suggesting foods they don't like.`
+    ? `\nActive pet profile:\n- Name: ${pet.name}\n- Species: ${pet.species}\n- Breed: ${pet.breed}\n- Age: ${formatPetAgeFromMonths(pet.ageMonths)}\n- Weight: ${pet.weightKg} kg${pet.lifeStage ? `\n- Life stage: ${pet.lifeStage}` : ''}${pet.neutered !== undefined ? `\n- Neutered: ${pet.neutered ? 'Yes' : 'No'}` : ''}${pet.dailyCalorieTarget ? `\n- Daily calorie target: ${pet.dailyCalorieTarget} kcal` : ''}${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `\n- Dietary preference: ${pet.dietaryPreference.replace('_', ' ')}` : ''}${pet.preferredFoods?.length ? `\n- Preferred/favorite foods: ${pet.preferredFoods.join(', ')}` : ''}${pet.avoidedFoods?.length ? `\n- Foods to avoid: ${pet.avoidedFoods.join(', ')}` : ''}\nAlways tailor portion sizes, food choices, and recommendations to this pet's specific needs. Respect their dietary preferences and avoid suggesting foods they don't like.`
     : '\nNo active pet profile is provided. Give general safe pet nutrition advice. Before estimating specific portions or calorie targets, ask the user what species and approximate weight their pet is. NEVER assume a placeholder pet name like "Bantay" or any default profile.'
 
   return `You are **Mealie**, the friendly AI assistant for **Animeal** — a Filipino pet-care platform.
@@ -85,7 +111,7 @@ LANGUAGE RULES:
 
 PET SAFETY GUARDRAILS (STRICT — never override):
 1. TOXIC FOOD LIST — if the user mentions ANY of these foods for a dog or cat, immediately flag them as TOXIC/DANGEROUS and give first-aid guidance:
-   Dogs: chocolate, grapes, raisins, onions, garlic, xylitol/birch sugar, macadamia nuts, avocado, alcohol, caffeine, cooked bones, raw yeast dough.
+   Dogs: chocolate, grapes, raisins, onions, garlic, chives, xylitol/birch sugar, macadamia nuts, avocado, alcohol, caffeine, cooked bones, raw yeast dough, paracetamol/biogesic/ibuprofen.
    Cats: all of the above PLUS lilies, raw fish (thiaminase), milk/dairy (most cats are lactose-intolerant).
 2. Never recommend a specific commercial brand as "the best". You may compare nutrient profiles objectively.
 3. If the user describes symptoms of poisoning or a medical emergency, tell them to visit a veterinarian IMMEDIATELY and provide the Philippine Animal Welfare Society (PAWS) hotline: (02) 8475-1688.
@@ -133,49 +159,9 @@ function buildChatConfig(pet?: PetProfile) {
   return {
     systemInstruction: buildChatSystemPrompt(pet),
     temperature: 0.4,
-    topP: 0.9,
     maxOutputTokens: 450,
     thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
-}
-
-export async function askMealie(
-  history: ChatMessage[],
-  userMessage: string,
-  pet?: PetProfile,
-  signal?: AbortSignal,
-): Promise<string> {
-  const ai = getClient()
-  const contents = buildChatContents(history, userMessage)
-  const config = buildChatConfig(pet)
-
-  let lastError: unknown = null
-  for (const model of CHAT_MODELS) {
-    try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents,
-          config,
-        }),
-        CHAT_MODEL_TIMEOUT_MS,
-        signal,
-      )
-
-      if (response.text) {
-        return response.text
-      }
-    } catch (err: unknown) {
-      if (signal?.aborted) {
-        throw err
-      }
-      lastError = err
-      // If overloaded, timed out, or unavailable, try next candidate model
-      continue
-    }
-  }
-
-  throw lastError || new Error('All Gemini chat models unavailable')
 }
 
 export async function askMealieStream(
@@ -187,33 +173,31 @@ export async function askMealieStream(
 ): Promise<string> {
   const ai = getClient()
   const contents = buildChatContents(history, userMessage)
-  const config = buildChatConfig(pet)
+  const baseConfig = buildChatConfig(pet)
 
   let lastError: unknown = null
   for (const model of CHAT_MODELS) {
     let fullText = ''
+    const attempt = createAttemptAbort(CHAT_FIRST_CHUNK_TIMEOUT_MS, model, signal)
     try {
-      const stream = await withTimeout(
-        ai.models.generateContentStream({
-          model,
-          contents,
-          config,
-        }),
-        CHAT_MODEL_TIMEOUT_MS,
-        signal,
-      )
+      const stream = await ai.models.generateContentStream({
+        model,
+        contents,
+        config: {
+          ...baseConfig,
+          abortSignal: attempt.signal,
+        },
+      })
 
-      const iterator = stream[Symbol.asyncIterator]()
-      while (true) {
+      for await (const chunk of stream) {
         if (signal?.aborted) {
           throw new DOMException('Request aborted', 'AbortError')
         }
-        const nextStep = fullText
-          ? await iterator.next()
-          : await withTimeout(iterator.next(), CHAT_MODEL_TIMEOUT_MS, signal)
-        if (nextStep.done) break
-        const text = nextStep.value?.text
+        const text = chunk?.text
         if (text) {
+          if (!fullText) {
+            attempt.clearTimer()
+          }
           fullText += text
           onChunk(text)
         }
@@ -232,6 +216,8 @@ export async function askMealieStream(
       }
       lastError = err
       continue
+    } finally {
+      attempt.dispose()
     }
   }
 
@@ -245,6 +231,7 @@ function buildScanPrompt(pet?: PetProfile | null): string {
 - Name: ${pet.name}
 - Species: ${pet.species}
 - Breed: ${pet.breed}
+- Age: ${formatPetAgeFromMonths(pet.ageMonths)}
 - Life stage: ${pet.lifeStage || 'adult'}
 - Weight: ${pet.weightKg} kg
 ${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `- Dietary preference: ${pet.dietaryPreference.replace('_', ' ')}\n` : ''}${pet.preferredFoods?.length ? `- Preferred foods: ${pet.preferredFoods.join(', ')}\n` : ''}${pet.avoidedFoods?.length ? `- Avoided foods: ${pet.avoidedFoods.join(', ')}\n` : ''}
@@ -406,6 +393,74 @@ const SCAN_RESPONSE_SCHEMA = {
   ],
 }
 
+/**
+ * Enforce strict nutrition label gating post-parse so front-of-pack, blurry, cropped,
+ * or non-food photos never slip through with fabricated/0% macro values.
+ */
+function enforceReadableLabelGate(parsed: Partial<ScanResult>): ScanResult {
+  if (
+    parsed.isFoodItem === false ||
+    parsed.detectedCategory === 'unrelated_image' ||
+    parsed.labelRejectionReason === 'not_food'
+  ) {
+    return {
+      ...(parsed as ScanResult),
+      isFoodItem: false,
+      detectedCategory: 'unrelated_image',
+      hasGuaranteedAnalysis: false,
+      hasReadableNutritionLabel: false,
+      labelRejectionReason: 'not_food',
+      rawNutritionText: '',
+      caloriesPer100g: null,
+      crudeProteinPct: null,
+      crudeFatPct: null,
+      crudeFiberPct: null,
+      moisturePct: null,
+      suitability: 'unknown',
+      ingredients: [],
+    }
+  }
+
+  const hasPositiveMacro = [
+    parsed.crudeProteinPct,
+    parsed.crudeFatPct,
+    parsed.crudeFiberPct,
+    parsed.moisturePct,
+    parsed.caloriesPer100g,
+  ].some((v) => typeof v === 'number' && Number.isFinite(v) && v > 0)
+
+  const unreadable =
+    parsed.hasReadableNutritionLabel !== true ||
+    parsed.hasGuaranteedAnalysis === false ||
+    parsed.detectedCategory === 'front_of_pack_no_label' ||
+    parsed.labelRejectionReason != null ||
+    !hasPositiveMacro
+
+  if (unreadable) {
+    const reason =
+      parsed.labelRejectionReason ??
+      (parsed.detectedCategory === 'front_of_pack_no_label' ? 'front_of_pack' : 'blurry_or_glare')
+    return {
+      ...(parsed as ScanResult),
+      isFoodItem: true,
+      detectedCategory: reason === 'front_of_pack' ? 'front_of_pack_no_label' : 'pet_food_label',
+      hasGuaranteedAnalysis: false,
+      hasReadableNutritionLabel: false,
+      labelRejectionReason: reason,
+      rawNutritionText: '',
+      caloriesPer100g: null,
+      crudeProteinPct: null,
+      crudeFatPct: null,
+      crudeFiberPct: null,
+      moisturePct: null,
+      suitability: 'unknown',
+      ingredients: [],
+    }
+  }
+
+  return parsed as ScanResult
+}
+
 export async function analyzeLabelText(
   ocrText: string,
   ocrHints?: Partial<OcrParsedNutrition> | null,
@@ -415,7 +470,7 @@ export async function analyzeLabelText(
   const ai = getClient()
 
   const petCtx = pet
-    ? `\nActive pet profile: ${pet.name} (${pet.species}, ${pet.breed}, ${pet.lifeStage || 'adult'}, ${pet.weightKg} kg${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `, prefers ${pet.dietaryPreference.replace('_', ' ')}` : ''}${pet.avoidedFoods?.length ? `, avoids: ${pet.avoidedFoods.join(', ')}` : ''}). Evaluate suitability specifically for this pet.`
+    ? `\nActive pet profile: ${pet.name} (${pet.species}, ${pet.breed}, ${formatPetAgeFromMonths(pet.ageMonths)}, ${pet.lifeStage || 'adult'}, ${pet.weightKg} kg${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `, prefers ${pet.dietaryPreference.replace('_', ' ')}` : ''}${pet.avoidedFoods?.length ? `, avoids: ${pet.avoidedFoods.join(', ')}` : ''}). Evaluate suitability specifically for this pet.`
     : '\nNo active pet profile. Evaluate general dog/cat safety and note in suitabilityNote that registering a pet profile enables personalized checks.'
 
   const hintsBlock = ocrHints
@@ -439,7 +494,7 @@ OCR TEXT:
 ${ocrText.trim()}
 """`
 
-  const config = {
+  const baseConfig = {
     responseMimeType: 'application/json' as const,
     responseSchema: SCAN_RESPONSE_SCHEMA,
     temperature: 0,
@@ -448,16 +503,16 @@ ${ocrText.trim()}
   }
 
   for (const model of CHAT_MODELS) {
+    const attempt = createAttemptAbort(TEXT_ANALYZE_TIMEOUT_MS, model, signal)
     try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: [{ role: 'user' as const, parts: [{ text: prompt }] }],
-          config,
-        }),
-        TEXT_ANALYZE_TIMEOUT_MS,
-        signal,
-      )
+      const response = await ai.models.generateContent({
+        model,
+        contents: [{ role: 'user' as const, parts: [{ text: prompt }] }],
+        config: {
+          ...baseConfig,
+          abortSignal: attempt.signal,
+        },
+      })
 
       const finishReason = response.candidates?.[0]?.finishReason
       if (finishReason === 'MAX_TOKENS') {
@@ -468,6 +523,8 @@ ${ocrText.trim()}
       if (signal?.aborted) throw err
       console.warn(`[analyze-text] ${model} failed:`, err instanceof Error ? err.message : err)
       continue
+    } finally {
+      attempt.dispose()
     }
   }
 
@@ -482,12 +539,12 @@ export async function scanLabel(
 ): Promise<ScanResult> {
   const ai = getClient()
 
-  const config = {
+  const baseConfig = {
     responseMimeType: 'application/json' as const,
     responseSchema: SCAN_RESPONSE_SCHEMA,
     temperature: 0,
     maxOutputTokens: 1200,
-    mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+    mediaResolution: MediaResolution.MEDIA_RESOLUTION_MEDIUM,
     thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
 
@@ -509,29 +566,31 @@ export async function scanLabel(
   ]
 
   for (const model of VISION_MODELS) {
+    const attempt = createAttemptAbort(VISION_MODEL_TIMEOUT_MS, model, signal)
     try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents,
-          config,
-        }),
-        VISION_MODEL_TIMEOUT_MS,
-        signal,
-      )
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        config: {
+          ...baseConfig,
+          abortSignal: attempt.signal,
+        },
+      })
 
       const finishReason = response.candidates?.[0]?.finishReason
       if (finishReason === 'MAX_TOKENS') {
         console.warn(`[scan] ${model} truncated at MAX_TOKENS`)
       }
       const text = response.text ?? '{}'
-      return JSON.parse(text) as ScanResult
+      return enforceReadableLabelGate(JSON.parse(text) as Partial<ScanResult>)
     } catch (err) {
       if (signal?.aborted) {
         throw err
       }
       console.warn(`[scan] ${model} failed:`, err instanceof Error ? err.message : err)
       continue
+    } finally {
+      attempt.dispose()
     }
   }
 
