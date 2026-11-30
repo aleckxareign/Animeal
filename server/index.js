@@ -6,7 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import helmet from 'helmet'
 import rateLimit from 'express-rate-limit'
-import { handleAiChat, handleAiScan } from './gemini-proxy.js'
+import { handleAiChat, handleAiScan, handleAiAnalyzeText } from './gemini-proxy.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -805,6 +805,7 @@ app.post('/api/mealie/chat', (req, res) => {
 // ── 7. SERVER-SIDE GEMINI AI PROXY ──
 app.post('/api/ai/chat', handleAiChat)
 app.post('/api/ai/scan', handleAiScan)
+app.post('/api/ai/analyze-text', handleAiAnalyzeText)
 
 // Global error handling middleware (avoids leaking stack traces in production)
 app.use((err, req, res, _next) => {

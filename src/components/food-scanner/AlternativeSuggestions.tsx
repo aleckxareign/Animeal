@@ -17,6 +17,7 @@ import type { FoodItem } from '../../types'
 import type { ScannedFoodData } from './ScannerUpload'
 import { foods as allFoods } from '../../data/foods'
 import { formatMoney } from '../../utils/formatters'
+import { estimateCaloriesPer100g } from '../../utils/calories'
 
 type AlternativeSuggestionsProps = {
   data: ScannedFoodData
@@ -30,12 +31,38 @@ export default function AlternativeSuggestions({
   const [comparingFood, setComparingFood] = useState<FoodItem | null>(null)
 
   // 1. Calculate Scanned Cost per 100 kcal
+  const effectiveCalories = useMemo(
+    () =>
+      data.calories ??
+      data.caloriesPer100g ??
+      estimateCaloriesPer100g({
+        protein: data.protein ?? data.crudeProteinPct,
+        fat: data.fat ?? data.crudeFatPct,
+        fiber: data.fiber ?? data.crudeFiberPct,
+        moisture: data.moisture ?? data.moisturePct,
+        category: data.category,
+      }),
+    [
+      data.calories,
+      data.caloriesPer100g,
+      data.protein,
+      data.crudeProteinPct,
+      data.fat,
+      data.crudeFatPct,
+      data.fiber,
+      data.crudeFiberPct,
+      data.moisture,
+      data.moisturePct,
+      data.category,
+    ],
+  )
+
   const scannedPricePer100Kcal = useMemo(() => {
-    if (!data.price || !data.packageWeight || !data.calories) return null
-    const totalCalories = (data.calories * data.packageWeight) / 100
+    if (!data.price || !data.packageWeight || !effectiveCalories) return null
+    const totalCalories = (effectiveCalories * data.packageWeight) / 100
     if (totalCalories <= 0) return null
     return (data.price / totalCalories) * 100
-  }, [data.price, data.packageWeight, data.calories])
+  }, [data.price, data.packageWeight, effectiveCalories])
 
   // 2. Calculate Database Average Cost per 100 kcal for similar category & species
   const { averagePricePer100Kcal, alternatives } = useMemo(() => {

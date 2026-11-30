@@ -6,13 +6,19 @@ import {
   ShieldAlert,
   ThumbsUp,
   Activity,
+  RotateCcw,
+  Edit3,
+  ScanLine,
 } from 'lucide-react'
 import type { Pet, FoodVerdict } from '../../types'
 import type { ScannedFoodData } from './ScannerUpload'
+import { getDefaultMoisturePct } from '../../utils/calories'
 
 type VerdictCardProps = {
   data: ScannedFoodData
   activePet?: Pet | null
+  onScanBackLabel?: () => void
+  onEnterManually?: () => void
 }
 
 export type VerdictDetails = {
@@ -34,136 +40,201 @@ export function computeVerdict(
   activePet?: Pet | null,
 ): VerdictDetails {
   const { species } = data
-  const p = data.protein ?? data.crudeProteinPct ?? 0
-  const f = data.fat ?? data.crudeFatPct ?? 0
-  const fib = data.fiber ?? data.crudeFiberPct ?? 0
+  const rawProtein = data.protein ?? data.crudeProteinPct ?? null
+  const rawFat = data.fat ?? data.crudeFatPct ?? null
+  const rawFiber = data.fiber ?? data.crudeFiberPct ?? null
+  const rawMoisture = data.moisture ?? data.moisturePct ?? null
+
+  const hasExplicitMoisture = rawMoisture !== null && rawMoisture > 0
+  // Guard against wet pouches/cans misclassified as dry when Moisture is omitted or missed
+  const looksLikeUnmarkedWet =
+    !hasExplicitMoisture &&
+    data.category === 'dry' &&
+    rawProtein !== null &&
+    rawProtein > 0 &&
+    rawProtein <= 14 &&
+    (rawFat === null || rawFat <= 8) &&
+    (data.calories == null || data.calories <= 150)
+
+  const moisturePct = hasExplicitMoisture
+    ? rawMoisture
+    : looksLikeUnmarkedWet
+      ? 80
+      : getDefaultMoisturePct(data.category)
+
+  // Convert As-Fed percentages to Dry Matter Basis (DMB) before comparing against AAFCO standards
+  const dryMatter = Math.max(1, 100 - moisturePct)
+  const toDmb = (val: number) => Number(((val / dryMatter) * 100).toFixed(1))
+
+  const p = rawProtein !== null ? toDmb(rawProtein) : null
+  const f = rawFat !== null ? toDmb(rawFat) : null
+  const fib = rawFiber !== null ? toDmb(rawFiber) : null
+  const isHighMoisture = moisturePct >= 50
+  const fmtPct = (dmb: number, asFed: number) =>
+    isHighMoisture ? `${dmb}% DMB (${asFed}% as-fed)` : `${dmb}% DMB`
 
   const positives: string[] = []
   const cautions: string[] = []
   let verdict: FoodVerdict = 'good'
   let score = 88
 
+  if (!hasExplicitMoisture) {
+    if (looksLikeUnmarkedWet) {
+      cautions.push(
+        'Moisture % was not found on this scan. Low as-fed protein/fat resembles wet food (~80% moisture assumed for Dry Matter calculation) — please confirm Moisture % in Edit Details or retake with the full Guaranteed Analysis table visible.',
+      )
+    } else {
+      cautions.push(
+        `Moisture % was not printed on this label — Dry Matter Basis was estimated using typical ${data.category} food moisture (~${moisturePct}%). Edit Moisture if your package lists it.`,
+      )
+    }
+  }
+
   if (species === 'dog') {
-    // Dog standards (AAFCO: Min 18% adult, 22.5% growth)
-    if (p >= 25) {
+    // Dog standards (AAFCO Dry Matter Basis: Min 18% adult, 22.5% growth)
+    if (p === null || rawProtein === null) {
+      cautions.push('Crude Protein not listed on label — verify manually before feeding.')
+      if (verdict === 'good') verdict = 'okay'
+      score -= 10
+    } else if (p >= 25) {
       positives.push(
-        `High Crude Protein (${p}%): Well above the 18% adult minimum, excellent for lean muscle and active energy.`,
+        `High Crude Protein (${fmtPct(p, rawProtein)}): Well above the 18% DMB adult minimum, excellent for lean muscle and active energy.`,
       )
       score += 5
     } else if (p >= 20) {
       positives.push(
-        `Balanced Protein (${p}%): Meets standard AAFCO adult maintenance guidelines (>18% DM).`,
+        `Balanced Protein (${fmtPct(p, rawProtein)}): Meets standard AAFCO adult maintenance guidelines (>18% DMB).`,
       )
     } else if (p >= 18) {
       cautions.push(
-        `Borderline Protein (${p}%): Barely satisfies the minimum 18% adult requirement; may be insufficient for active or growing dogs.`,
+        `Borderline Protein (${fmtPct(p, rawProtein)}): Barely satisfies the minimum 18% DMB adult requirement; may be insufficient for active or growing dogs.`,
       )
       score -= 15
       if (verdict === 'good') verdict = 'okay'
     } else {
       cautions.push(
-        `Low Protein Warning (${p}%): Falls below the 18% standard for dogs. Can cause muscle loss or nutritional deficiency over time.`,
+        `Low Protein Warning (${fmtPct(p, rawProtein)}): Falls below the 18% DMB standard for dogs. Can cause muscle loss or nutritional deficiency over time.`,
       )
       score -= 35
       verdict = 'review'
     }
 
-    // Dog Fat (AAFCO: Min 5.5% adult, 8.5% growth)
-    if (f >= 10 && f <= 18) {
+    // Dog Fat (AAFCO DMB: Min 5.5% adult, 8.5% growth)
+    if (f === null || rawFat === null) {
+      cautions.push('Crude Fat not listed on label — verify manually.')
+    } else if (f >= 10 && f <= 20) {
       positives.push(
-        `Optimal Fat Ratio (${f}%): Provides healthy essential fatty acids (Omega 3 & 6) without excessive calorie overload.`,
+        `Optimal Fat Ratio (${fmtPct(f, rawFat)}): Provides healthy essential fatty acids (Omega 3 & 6) without excessive calorie overload.`,
       )
-    } else if (f > 22) {
+    } else if (f > 24) {
       cautions.push(
-        `High Fat Content (${f}%): Keep portions controlled to prevent unwanted weight gain or digestive sensitivity.`,
+        `High Fat Content (${fmtPct(f, rawFat)}): Keep portions controlled to prevent unwanted weight gain or digestive sensitivity.`,
       )
       score -= 10
       if (verdict === 'good') verdict = 'okay'
     } else if (f < 8) {
       cautions.push(
-        `Low Fat Ratio (${f}%): Palatability might be reduced and dog may require supplementary fatty acids for skin and coat vitality.`,
+        `Low Fat Ratio (${fmtPct(f, rawFat)}): Palatability might be reduced and dog may require supplementary fatty acids for skin and coat vitality.`,
       )
       score -= 10
       if (verdict === 'good') verdict = 'okay'
     }
 
-    // Dog Fiber (Standard 2-5%)
-    if (fib <= 4.5) {
-      positives.push(
-        `Healthy Digestible Fiber (${fib}%): Optimal fiber level ensures firm stools and smooth gastrointestinal transit.`,
-      )
-    } else if (fib <= 6) {
-      cautions.push(
-        `Moderate Fiber (${fib}%): Slightly elevated; monitor stool consistency during diet transition.`,
-      )
-      score -= 5
-      if (verdict === 'good') verdict = 'okay'
-    } else {
-      cautions.push(
-        `Elevated Fiber Warning (${fib}%): High crude fiber (>6%) often indicates plant fillers or grain byproducts which reduce nutrient density.`,
-      )
-      score -= 25
-      verdict = 'review'
+    // Dog Fiber (Standard ~2-5% DMB; high-moisture wet cans/pouches commonly declare <=1.5% as-fed max cap)
+    if (fib !== null && rawFiber !== null) {
+      if (isHighMoisture && rawFiber <= 1.5) {
+        positives.push(
+          `Healthy Digestible Fiber (${fmtPct(fib, rawFiber)}): Standard guaranteed fiber cap (≤1.5% as-fed) for high-moisture wet food.`,
+        )
+      } else if (fib <= 5) {
+        positives.push(
+          `Healthy Digestible Fiber (${fmtPct(fib, rawFiber)}): Optimal fiber level ensures firm stools and smooth gastrointestinal transit.`,
+        )
+      } else if (fib <= 7) {
+        cautions.push(
+          `Moderate Fiber (${fmtPct(fib, rawFiber)}): Slightly elevated; monitor stool consistency during diet transition.`,
+        )
+        score -= 5
+        if (verdict === 'good') verdict = 'okay'
+      } else {
+        cautions.push(
+          `Elevated Fiber Warning (${fmtPct(fib, rawFiber)}): High crude fiber (>7% DMB) often indicates plant fillers or grain byproducts which reduce nutrient density.`,
+        )
+        score -= 25
+        verdict = 'review'
+      }
     }
   } else {
-    // Cat standards (Obligate Carnivore: AAFCO Min 26% adult, 30% kitten)
-    if (p >= 32) {
+    // Cat standards (Obligate Carnivore: AAFCO DMB Min 26% adult, 30% kitten)
+    if (p === null || rawProtein === null) {
+      cautions.push('Crude Protein not listed on label — verify manually before feeding.')
+      if (verdict === 'good') verdict = 'okay'
+      score -= 10
+    } else if (p >= 32) {
       positives.push(
-        `Excellent Carnivore Protein (${p}%): Generous animal-derived protein fitting obligate feline carnivorous physiology.`,
+        `Excellent Carnivore Protein (${fmtPct(p, rawProtein)}): Generous animal-derived protein fitting obligate feline carnivorous physiology.`,
       )
       score += 8
     } else if (p >= 28) {
       positives.push(
-        `Adequate Protein (${p}%): Meets the daily feline baseline (>26% dry matter minimum).`,
+        `Adequate Protein (${fmtPct(p, rawProtein)}): Meets the daily feline baseline (>26% dry matter minimum).`,
       )
-    } else if (p >= 25) {
+    } else if (p >= 26) {
       cautions.push(
-        `Sub-optimal Feline Protein (${p}%): Below recommended levels (>28%) for prime feline metabolic health.`,
+        `Sub-optimal Feline Protein (${fmtPct(p, rawProtein)}): Meets minimum 26% DMB, though >28% DMB is ideal for prime feline metabolic health.`,
       )
-      score -= 20
+      score -= 15
       if (verdict === 'good') verdict = 'okay'
     } else {
       cautions.push(
-        `Deficient Feline Protein (${p}%): Well below required obligate carnivore maintenance (min 26%). Unsuitable as sole feline diet.`,
+        `Deficient Feline Protein (${fmtPct(p, rawProtein)}): Falls below required obligate carnivore maintenance (min 26% DMB). Unsuitable as sole feline diet.`,
       )
       score -= 40
       verdict = 'review'
     }
 
-    // Cat Fat
-    if (f >= 10 && f <= 20) {
+    // Cat Fat (AAFCO DMB: Min 9% adult)
+    if (f === null || rawFat === null) {
+      cautions.push('Crude Fat not listed on label — verify manually.')
+    } else if (f >= 10 && f <= 22) {
       positives.push(
-        `Healthy Feline Lipids (${f}%): Essential for fat-soluble vitamins and taurine assimilation.`,
+        `Healthy Feline Lipids (${fmtPct(f, rawFat)}): Essential for fat-soluble vitamins and taurine assimilation.`,
       )
-    } else if (f > 24) {
+    } else if (f > 26) {
       cautions.push(
-        `Rich Fat Density (${f}%): High calorie density; track portions carefully if indoor or neutered.`,
+        `Rich Fat Density (${fmtPct(f, rawFat)}): High calorie density; track portions carefully if indoor or neutered.`,
       )
       score -= 8
       if (verdict === 'good') verdict = 'okay'
     } else if (f < 9) {
       cautions.push(
-        `Low Lipids (${f}%): Cats require ample dietary fats to maintain kidney and coat health.`,
+        `Low Lipids (${fmtPct(f, rawFat)}): Cats require at least 9% DMB dietary fats to maintain kidney and coat health.`,
       )
       score -= 15
       if (verdict === 'good') verdict = 'okay'
     }
 
-    // Cat Fiber
-    if (fib <= 4) {
-      positives.push(
-        `Low Fiber Ratio (${fib}%): Felines possess a short colon; low fiber maximizes nutrient bioavailability.`,
-      )
-    } else if (fib <= 5.5) {
-      cautions.push(
-        `Moderate Fiber (${fib}%): Helps reduce hairballs, though higher than wild feline diet.`,
-      )
-    } else {
-      cautions.push(
-        `Excessive Fiber for Cats (${fib}%): Feline biology struggles with fiber >6%, risking loose stool and poor absorption.`,
-      )
-      score -= 25
-      verdict = 'review'
+    // Cat Fiber (DMB; high-moisture wet pouches commonly print <=1.5% as-fed max cap)
+    if (fib !== null && rawFiber !== null) {
+      if (isHighMoisture && rawFiber <= 1.5) {
+        positives.push(
+          `Low Fiber Ratio (${fmtPct(fib, rawFiber)}): Standard guaranteed fiber cap (≤1.5% as-fed) for high-moisture wet cat food.`,
+        )
+      } else if (fib <= 4.5) {
+        positives.push(
+          `Low Fiber Ratio (${fmtPct(fib, rawFiber)}): Felines possess a short colon; low fiber maximizes nutrient bioavailability.`,
+        )
+      } else if (fib <= 6.5) {
+        cautions.push(
+          `Moderate Fiber (${fmtPct(fib, rawFiber)}): Helps reduce hairballs, though higher than wild feline diet.`,
+        )
+      } else {
+        cautions.push(
+          `Excessive Fiber for Cats (${fmtPct(fib, rawFiber)}): Feline biology struggles with fiber >6.5% DMB, risking loose stool and poor absorption.`,
+        )
+        score -= 25
+        verdict = 'review'
+      }
     }
   }
 
@@ -216,7 +287,7 @@ export function computeVerdict(
     } else {
       speciesNotice = `Nutritional assessment customized for ${activePet.name} (${activePet.breed || activePet.species}, ${activePet.lifeStage}).`
       if (activePet.lifeStage === 'puppy' || activePet.lifeStage === 'kitten') {
-        if (p < (species === 'dog' ? 24 : 30)) {
+        if (p !== null && p < (species === 'dog' ? 24 : 30)) {
           cautions.push(
             `Growth Stage Caution: ${activePet.name} is in a growing stage (${activePet.lifeStage}) requiring higher protein than adult formulas.`,
           )
@@ -332,24 +403,162 @@ export function computeVerdict(
   }
 }
 
-export default function VerdictCard({ data, activePet }: VerdictCardProps) {
-  if (data.isFoodItem === false) {
+export default function VerdictCard({
+  data,
+  activePet,
+  onScanBackLabel,
+  onEnterManually,
+}: VerdictCardProps) {
+  if (data.isFoodItem === false || data.labelRejectionReason === 'not_food') {
     return null
+  }
+
+  const isLabelUnreadable =
+    data.hasReadableNutritionLabel === false ||
+    data.detectedCategory === 'front_of_pack_no_label' ||
+    (data.hasGuaranteedAnalysis === false && data.detectedCategory !== 'whole_or_human_food')
+
+  if (isLabelUnreadable) {
+    const brandLabel =
+      data.brand && data.brand !== 'N/A' && data.brand !== 'Detected Brand'
+        ? data.brand.trim()
+        : ''
+    const productLabel = (data.productName || data.product || 'this pet food').trim()
+    const identifiedProduct =
+      brandLabel && !productLabel.toLowerCase().startsWith(brandLabel.toLowerCase())
+        ? `${brandLabel} ${productLabel}`
+        : productLabel
+
+    const reason =
+      data.labelRejectionReason ||
+      (data.detectedCategory === 'front_of_pack_no_label' ? 'front_of_pack' : 'blurry_or_glare')
+
+    const reasonCopy = {
+      front_of_pack: {
+        badge: 'Back Label Required',
+        title: 'Front Packaging Detected — Nutrition Label Needed',
+        body: (
+          <>
+            Front of packaging detected for <strong className="text-foreground">{identifiedProduct}</strong> — please flip the bag or pouch over and capture or upload the Guaranteed Analysis table on the back.
+          </>
+        ),
+      },
+      blurry_or_glare: {
+        badge: 'Blurry or Glare Detected',
+        title: 'Nutrition Label Unclear — Clearer Photo Needed',
+        body: (
+          <>
+            Text is too blurry or glared to read the Guaranteed Analysis numbers accurately. Flatten the label under bright, indirect light and retake or upload a clearer close-up of the nutrition label.
+          </>
+        ),
+      },
+      cropped_label: {
+        badge: 'Cropped Label Detected',
+        title: 'Nutrition Table Cut Off — Full Label Needed',
+        body: (
+          <>
+            Part of the Guaranteed Analysis table is cropped out of frame. Step back slightly so the full nutrition table (Protein, Fat, Fiber, and Moisture) is clearly visible, then retake or upload again.
+          </>
+        ),
+      },
+      not_food: {
+        badge: 'Not a Pet Food Label',
+        title: 'Not a Food Item Detected',
+        body: (
+          <>
+            This photo does not appear to show pet food packaging or a nutrition label. Please capture or upload a clear photo of the Guaranteed Analysis table on your pet food packaging.
+          </>
+        ),
+      },
+    }[reason]
+
+    return (
+      <div className="rounded-2xl border-2 border-amber-300/80 dark:border-amber-400/30 bg-gradient-to-br from-amber-50/90 via-card to-teal-50/70 dark:from-amber-500/10 dark:via-card dark:to-teal-500/10 p-6 sm:p-7 shadow-sm space-y-5">
+        <div className="flex items-start gap-4">
+          <div className="flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-400/30">
+            <ScanLine className="h-7 w-7" />
+          </div>
+          <div className="space-y-1.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-600/10 dark:bg-teal-400/15 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-teal-800 dark:text-teal-300">
+              {reasonCopy.badge}
+            </span>
+            <h2 className="font-display text-xl sm:text-2xl font-extrabold text-foreground">
+              {reasonCopy.title}
+            </h2>
+            <p className="text-sm text-foreground/80 leading-relaxed">
+              {reasonCopy.body}
+            </p>
+          </div>
+        </div>
+
+        {(data.packageWeight || data.category || data.species) && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-foreground/10 bg-card/80 px-4 py-2.5 text-xs text-foreground/75">
+            <span className="font-semibold text-foreground">Detected packaging info:</span>
+            <span className="rounded-md bg-teal-600/10 px-2 py-0.5 font-semibold text-teal-800 dark:text-teal-300 capitalize">
+              {data.species === 'cat' ? '🐱 Cat' : '🐶 Dog'}
+            </span>
+            <span className="rounded-md bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-900 dark:text-amber-300 capitalize">
+              {data.category} food
+            </span>
+            {data.packageWeight && (
+              <span className="rounded-md bg-foreground/5 px-2 py-0.5 font-semibold text-foreground">
+                {data.packageWeight}g net wt.
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          {onScanBackLabel && (
+            <button
+              type="button"
+              onClick={onScanBackLabel}
+              className="inline-flex items-center gap-2 rounded-xl bg-teal-700 hover:bg-teal-800 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm transition active:scale-[0.98] cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>Retake / Upload Back Label</span>
+            </button>
+          )}
+          {onEnterManually && (
+            <button
+              type="button"
+              onClick={onEnterManually}
+              className="inline-flex items-center gap-2 rounded-xl border border-amber-400/60 dark:border-amber-400/40 bg-card hover:bg-amber-50 dark:hover:bg-amber-500/10 px-5 py-2.5 text-xs sm:text-sm font-bold text-foreground shadow-2xs transition active:scale-[0.98] cursor-pointer"
+            >
+              <Edit3 className="h-4 w-4 text-amber-700 dark:text-amber-300" />
+              <span>Enter Nutrition Manually</span>
+            </button>
+          )}
+        </div>
+      </div>
+    )
   }
 
   const details = computeVerdict(data, activePet)
   const IconComponent = details.icon
 
-  // Estimated Nitrogen-Free Extract (Carbohydrates)
+  // As-fed macronutrient bar with normalized Carbs/Ash and overflow protection
   const proteinVal = data.protein ?? data.crudeProteinPct ?? 0
   const fatVal = data.fat ?? data.crudeFatPct ?? 0
   const fiberVal = data.fiber ?? data.crudeFiberPct ?? 0
-  const moistureVal = data.moisture ?? data.moisturePct ?? 10
-  const estimatedAsh = 7 // Standard commercial pet food mineral ash ~7%
-  const estimatedCarbs = Math.max(
-    0,
-    100 - (proteinVal + fatVal + fiberVal + moistureVal + estimatedAsh),
-  )
+  const rawMoistureVal = data.moisture ?? data.moisturePct ?? null
+  const hasExplicitMoisture = rawMoistureVal !== null && rawMoistureVal > 0
+  const looksLikeUnmarkedWet =
+    !hasExplicitMoisture &&
+    data.category === 'dry' &&
+    proteinVal > 0 &&
+    proteinVal <= 14 &&
+    fatVal <= 8 &&
+    (data.calories == null || data.calories <= 150)
+  const moistureVal = hasExplicitMoisture
+    ? rawMoistureVal
+    : looksLikeUnmarkedWet
+      ? 80
+      : getDefaultMoisturePct(data.category)
+
+  const macroSum = proteinVal + fatVal + fiberVal + moistureVal
+  const barScale = macroSum > 100 ? 100 / macroSum : 1
+  const carbsAndAsh = Math.max(0, Math.round(100 - macroSum)) || 0
 
   return (
     <div className="rounded-2xl border border-foreground/10 bg-card p-5 sm:p-6 shadow-sm space-y-6">
@@ -416,29 +625,29 @@ export default function VerdictCard({ data, activePet }: VerdictCardProps) {
         {/* Stacked Percentage Bar */}
         <div className="flex h-4 w-full overflow-hidden rounded-full bg-brand-dark/10">
           <div
-            style={{ width: `${proteinVal}%` }}
+            style={{ width: `${proteinVal * barScale}%` }}
             className="bg-brand-sage transition-all"
             title={`Protein: ${proteinVal}%`}
           />
           <div
-            style={{ width: `${fatVal}%` }}
+            style={{ width: `${fatVal * barScale}%` }}
             className="bg-amber-500 transition-all"
             title={`Fat: ${fatVal}%`}
           />
           <div
-            style={{ width: `${fiberVal}%` }}
+            style={{ width: `${fiberVal * barScale}%` }}
             className="bg-amber-700 transition-all"
             title={`Fiber: ${fiberVal}%`}
           />
           <div
-            style={{ width: `${moistureVal}%` }}
+            style={{ width: `${moistureVal * barScale}%` }}
             className="bg-sky-400 transition-all"
             title={`Moisture: ${moistureVal}%`}
           />
           <div
-            style={{ width: `${estimatedCarbs}%` }}
+            style={{ width: `${carbsAndAsh * barScale}%` }}
             className="bg-slate-300 transition-all"
-            title={`Est. Carbs/Minerals: ${estimatedCarbs.toFixed(0)}%`}
+            title={`Est. Carbs/Ash: ${carbsAndAsh}%`}
           />
         </div>
 
@@ -458,11 +667,13 @@ export default function VerdictCard({ data, activePet }: VerdictCardProps) {
           </div>
           <div className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-sky-400" />
-            <span>Moisture ({moistureVal}%)</span>
+            <span>
+              {hasExplicitMoisture ? `Moisture (${moistureVal}%)` : `Moisture (~${moistureVal}% est.)`}
+            </span>
           </div>
           <div className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full bg-slate-300" />
-            <span>Carbs/Ash (~{estimatedCarbs.toFixed(0)}%)</span>
+            <span>Carbs/Ash (~{carbsAndAsh}%)</span>
           </div>
         </div>
       </div>

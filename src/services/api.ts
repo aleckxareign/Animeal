@@ -24,6 +24,11 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
     throw new Error(errorBody.error || `HTTP ${res.status}`)
   }
 
+  const contentType = res.headers.get('content-type') || ''
+  if (!contentType.includes('application/json')) {
+    throw new Error('Unexpected non-JSON API response')
+  }
+
   return res.json()
 }
 
@@ -152,7 +157,8 @@ export const api = {
   chatGeminiProxy: (
     message: string,
     history?: { role: string; text?: string; content?: string }[],
-    pet?: Partial<Pet>
+    pet?: Partial<Pet>,
+    signal?: AbortSignal
   ) =>
     request<{
       reply: string
@@ -161,12 +167,124 @@ export const api = {
     }>('/ai/chat', {
       method: 'POST',
       body: JSON.stringify({ message, history, pet }),
+      signal,
     }),
 
+  // Streaming Server-side Gemini AI Chat Proxy (SSE)
+  chatGeminiProxyStream: async (
+    message: string,
+    history: { role: string; text?: string; content?: string }[] | undefined,
+    pet: Partial<Pet> | undefined,
+    onChunk: (chunk: string) => void,
+    signal?: AbortSignal
+  ): Promise<{ reply: string; timestamp: string }> => {
+    const res = await fetch(`${API_BASE}/ai/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify({ message, history, pet, stream: true }),
+      signal,
+    })
+
+    if (!res.ok) {
+      const errorBody = await res.json().catch(() => ({ error: res.statusText }))
+      throw new Error(errorBody.error || `HTTP ${res.status}`)
+    }
+
+    const contentType = res.headers.get('content-type') || ''
+
+    // Graceful fallback if proxy/server returned standard JSON
+    if (contentType.includes('application/json')) {
+      const data = (await res.json()) as { reply?: string; timestamp?: string }
+      if (!data.reply) {
+        throw new Error('Empty JSON reply from Gemini proxy')
+      }
+      onChunk(data.reply)
+      return { reply: data.reply, timestamp: data.timestamp || new Date().toISOString() }
+    }
+
+    if (!contentType.includes('text/event-stream') || !res.body) {
+      throw new Error('Unexpected non-stream API response')
+    }
+
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let fullText = ''
+    let timestamp = new Date().toISOString()
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+
+      buffer += decoder.decode(value, { stream: true })
+      const events = buffer.split('\n\n')
+      buffer = events.pop() ?? ''
+
+      for (const evt of events) {
+        const line = evt
+          .split('\n')
+          .find((l) => l.startsWith('data:'))
+        if (!line) continue
+
+        const payloadStr = line.slice(5).trim()
+        if (!payloadStr) continue
+
+        let payload: { chunk?: string; done?: boolean; timestamp?: string; error?: string }
+        try {
+          payload = JSON.parse(payloadStr)
+        } catch {
+          continue
+        }
+
+        if (payload.error) {
+          if (fullText) {
+            return { reply: fullText, timestamp }
+          }
+          throw new Error(payload.error)
+        }
+        if (payload.chunk) {
+          fullText += payload.chunk
+          onChunk(payload.chunk)
+        }
+        if (payload.done && payload.timestamp) {
+          timestamp = payload.timestamp
+        }
+      }
+    }
+
+    if (!fullText) {
+      throw new Error('Empty stream from Gemini proxy')
+    }
+
+    return { reply: fullText, timestamp }
+  },
+
   // Server-side Gemini Multimodal Scanner Proxy
-  scanLabelProxy: (imageBase64: string, mimeType = 'image/jpeg', pet?: Partial<Pet>) =>
+  scanLabelProxy: (
+    imageBase64: string,
+    mimeType = 'image/jpeg',
+    pet?: Partial<Pet>,
+    signal?: AbortSignal
+  ) =>
     request<Record<string, unknown>>('/ai/scan', {
       method: 'POST',
       body: JSON.stringify({ imageBase64, mimeType, pet: pet || null }),
+      signal,
+    }),
+
+  // Server-side Fast Text-Only Gemini Analysis of Local Tesseract.js OCR Output
+  analyzeLabelTextProxy: (
+    ocrText: string,
+    ocrHints?: Record<string, unknown> | null,
+    pet?: Partial<Pet>,
+    signal?: AbortSignal
+  ) =>
+    request<Record<string, unknown>>('/ai/analyze-text', {
+      method: 'POST',
+      body: JSON.stringify({ ocrText, ocrHints: ocrHints || null, pet: pet || null }),
+      signal,
     }),
 }

@@ -11,12 +11,21 @@ import {
   X,
   RefreshCw,
   AlertCircle,
-  Loader2,
 } from 'lucide-react'
-import type { Species, FoodCategory, ScanResult, Pet } from '../../types'
+import type { Species, FoodCategory, ScanResult, Pet, LabelRejectionReason } from '../../types'
 import { api } from '../../services/api'
+import { runLocalOcr, warmOcrWorker } from '../../services/ocr'
 import { supabaseStorage } from '../../services/supabase-storage'
 import { useToast } from '../../context/ToastContext'
+import { sanitizeScannedNutrition } from '../../utils/calories'
+import { parseNutritionFromOcrText } from '../../utils/ocr-parser'
+
+let scanProxyAvailable: boolean | null = null
+
+function isUnreachableProxyError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /Failed to fetch|NetworkError|Unexpected non-JSON API response|ECONNREFUSED/i.test(msg)
+}
 
 export type ScannedFoodData = ScanResult & {
   species: Species
@@ -26,11 +35,22 @@ export type ScannedFoodData = ScanResult & {
 }
 
 type ScannerUploadProps = {
-  onStartScan: (data: ScannedFoodData, previewUrl?: string) => void
+  onScanBegin: (previewUrl: string, abortController: AbortController) => number
+  onScanSuccess: (data: ScannedFoodData, previewUrl?: string) => void
+  onScanError: (errorMessage: string) => void
+  onImageUploaded?: (cloudUrl: string, scanId: number) => void
   activePet?: Pet | null
+  externalError?: string | null
 }
 
-export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadProps) {
+export default function ScannerUpload({
+  onScanBegin,
+  onScanSuccess,
+  onScanError,
+  onImageUploaded,
+  activePet,
+  externalError,
+}: ScannerUploadProps) {
   const [isDragging, setIsDragging] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [isCameraOpen, setIsCameraOpen] = useState(false)
@@ -88,8 +108,9 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
     }
   }
 
-  // Clean up media stream on unmount
+  // Preload Tesseract OCR worker while user is on upload screen; clean up camera on unmount
   useEffect(() => {
+    warmOcrWorker()
     return () => {
       stopCamera()
     }
@@ -119,21 +140,44 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
   const handleCaptureSnapshot = () => {
     if (!videoRef.current || isCapturing) return
 
-    setIsCapturing(true)
     const video = videoRef.current
+    if (!video.videoWidth || !video.videoHeight) {
+      setUploadError('Camera feed is still initializing. Please try again.')
+      return
+    }
+
+    setIsCapturing(true)
 
     try {
+      const vw = video.videoWidth
+      const vh = video.videoHeight
+      // Match the visible aspect-4/3 object-cover viewfinder framing
+      const targetAspect = 4 / 3
+      const srcAspect = vw / vh
+      let sx = 0
+      let sy = 0
+      let sw = vw
+      let sh = vh
+      if (srcAspect > targetAspect) {
+        sw = Math.round(vh * targetAspect)
+        sx = Math.round((vw - sw) / 2)
+      } else if (srcAspect < targetAspect) {
+        sh = Math.round(vw / targetAspect)
+        sy = Math.round((vh - sh) / 2)
+      }
+
       const canvas = document.createElement('canvas')
-      canvas.width = video.videoWidth || 1280
-      canvas.height = video.videoHeight || 720
+      canvas.width = sw
+      canvas.height = sh
       const ctx = canvas.getContext('2d')
 
       if (!ctx) {
         throw new Error('Canvas context unavailable')
       }
 
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh)
 
+      // Export lossless PNG so processFile performs only one lossy JPEG encode
       canvas.toBlob(
         (blob) => {
           if (!blob) {
@@ -142,16 +186,15 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
             return
           }
 
-          const file = new File([blob], `label-capture-${Date.now()}.jpg`, {
-            type: 'image/jpeg',
+          const file = new File([blob], `label-capture-${Date.now()}.png`, {
+            type: 'image/png',
           })
 
           handleCloseCamera()
           setIsCapturing(false)
           processFile(file)
         },
-        'image/jpeg',
-        0.92
+        'image/png',
       )
     } catch (err) {
       console.error('Snapshot capture error:', err)
@@ -160,12 +203,12 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
     }
   }
 
-  // Helper to resize/compress images on an HTML <canvas> (max width 1024px, JPEG quality 0.8)
+  // Resize/compress images on an HTML <canvas> (1600px max dimension, JPEG quality 0.88 for fast upload & crisp preview/fallback)
   const compressImage = (
     file: File | Blob,
-    maxWidth = 1024,
-    quality = 0.8
-  ): Promise<{ base64: string; mimeType: string; dataUrl: string }> => {
+    maxDimension = 1600,
+    quality = 0.88
+  ): Promise<{ base64: string; mimeType: string; dataUrl: string; blob: Blob }> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
       reader.onerror = () => reject(new Error('Failed to read image file.'))
@@ -175,10 +218,12 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
         img.onload = () => {
           let width = img.width
           let height = img.height
+          const maxSide = Math.max(width, height)
 
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width)
-            width = maxWidth
+          if (maxSide > maxDimension) {
+            const scale = maxDimension / maxSide
+            width = Math.round(width * scale)
+            height = Math.round(height * scale)
           }
 
           const canvas = document.createElement('canvas')
@@ -191,11 +236,30 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
             return
           }
 
+          // Fill transparent PNG/WebP backgrounds white before JPEG export so dark text stays legible
+          ctx.fillStyle = '#ffffff'
+          ctx.fillRect(0, 0, width, height)
+          ctx.imageSmoothingEnabled = true
+          ctx.imageSmoothingQuality = 'high'
           ctx.drawImage(img, 0, 0, width, height)
           const mimeType = 'image/jpeg'
           const dataUrl = canvas.toDataURL(mimeType, quality)
           const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, '')
-          resolve({ base64, mimeType, dataUrl })
+
+          // Build Blob directly from base64 (avoids a second synchronous JPEG encode via canvas.toBlob)
+          const binary = atob(base64)
+          const bytes = new Uint8Array(binary.length)
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i)
+          }
+          const compressedBlob = new Blob([bytes], { type: mimeType })
+
+          resolve({
+            base64,
+            mimeType,
+            dataUrl,
+            blob: compressedBlob,
+          })
         }
         img.src = e.target?.result as string
       }
@@ -212,8 +276,19 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
   ): ScannedFoodData => {
     const isFoodItem = scanRes.isFoodItem !== false
     const detectedCat = scanRes.detectedCategory as ScannedFoodData['detectedCategory']
+    const validReasons: LabelRejectionReason[] = [
+      'front_of_pack',
+      'blurry_or_glare',
+      'cropped_label',
+      'not_food',
+    ]
+    const rawReason =
+      typeof scanRes.labelRejectionReason === 'string' &&
+      validReasons.includes(scanRes.labelRejectionReason as LabelRejectionReason)
+        ? (scanRes.labelRejectionReason as LabelRejectionReason)
+        : null
 
-    if (!isFoodItem || detectedCat === 'unrelated_image') {
+    if (!isFoodItem || detectedCat === 'unrelated_image' || rawReason === 'not_food') {
       return {
         productName: String(scanRes.product || scanRes.productName || 'Not a food item'),
         product: String(scanRes.product || scanRes.productName || 'Not a food item'),
@@ -236,60 +311,138 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
         suitability: 'unknown',
         suitabilityNote: String(
           scanRes.suitabilityNote ||
-            'Hindi ito pagkain ng alaga o food product. Mangyaring mag-upload ng malinaw na litrato ng pet food packaging o pagkain.'
+            'Hindi ito pagkain ng alaga o food product. Mangyaring mag-upload ng malinaw na litrato ng pet food nutrition label.'
         ),
         ingredients: [],
         isFoodItem: false,
         detectedCategory: 'unrelated_image',
+        hasGuaranteedAnalysis: false,
+        hasReadableNutritionLabel: false,
+        labelRejectionReason: 'not_food',
         imageUrl,
       }
     }
 
     const productName = String(scanRes.product || scanRes.productName || defaultName || 'Scanned Pet Food')
     const brand = String(scanRes.brand || 'Detected Brand')
-    const calories =
+
+    const rawTargetSpecies = scanRes.targetSpecies as ScanResult['targetSpecies']
+    const resolvedSpecies: Species =
+      rawTargetSpecies === 'dog' || rawTargetSpecies === 'cat' ? rawTargetSpecies : species
+
+    const validCategories: FoodCategory[] = ['dry', 'wet', 'treat', 'raw', 'homemade']
+    const rawFoodType = scanRes.foodType as FoodCategory | undefined
+    const validatedFoodType =
+      rawFoodType && validCategories.includes(rawFoodType) ? rawFoodType : undefined
+
+    const rawCalories =
       typeof scanRes.caloriesPer100g === 'number'
         ? scanRes.caloriesPer100g
         : typeof scanRes.calories === 'number'
           ? scanRes.calories
           : null
-    const protein =
+    const rawProtein =
       typeof scanRes.crudeProteinPct === 'number'
         ? scanRes.crudeProteinPct
         : typeof scanRes.protein === 'number'
           ? scanRes.protein
           : null
-    const fat =
+    const rawFat =
       typeof scanRes.crudeFatPct === 'number'
         ? scanRes.crudeFatPct
         : typeof scanRes.fat === 'number'
           ? scanRes.fat
           : null
-    const fiber =
+    const rawFiber =
       typeof scanRes.crudeFiberPct === 'number'
         ? scanRes.crudeFiberPct
         : typeof scanRes.fiber === 'number'
           ? scanRes.fiber
           : null
-    const moisture =
+    const rawMoisture =
       typeof scanRes.moisturePct === 'number'
         ? scanRes.moisturePct
         : typeof scanRes.moisture === 'number'
           ? scanRes.moisture
           : null
-    const packageWeight = typeof scanRes.packageWeight === 'number' ? scanRes.packageWeight : null
+    const rawPackageWeight =
+      typeof scanRes.packageWeight === 'number' ? scanRes.packageWeight : null
+
+    const sanitized = sanitizeScannedNutrition({
+      caloriesPer100g: rawCalories,
+      protein: rawProtein,
+      fat: rawFat,
+      fiber: rawFiber,
+      moisture: rawMoisture,
+      packageWeight: rawPackageWeight,
+      foodType: validatedFoodType,
+    })
+
+    const hasAnyNumericMacro =
+      (sanitized.protein !== null && sanitized.protein > 0) ||
+      (sanitized.fat !== null && sanitized.fat > 0) ||
+      (sanitized.fiber !== null && sanitized.fiber > 0) ||
+      (sanitized.moisture !== null && sanitized.moisture > 0) ||
+      (sanitized.caloriesPer100g !== null && sanitized.caloriesPer100g > 0)
+
+    const modelSaysReadable =
+      typeof scanRes.hasReadableNutritionLabel === 'boolean'
+        ? scanRes.hasReadableNutritionLabel
+        : typeof scanRes.hasGuaranteedAnalysis === 'boolean'
+          ? scanRes.hasGuaranteedAnalysis
+          : detectedCat === 'pet_food_label'
+
+    const hasReadableNutritionLabel =
+      detectedCat !== 'front_of_pack_no_label' &&
+      rawReason === null &&
+      modelSaysReadable &&
+      hasAnyNumericMacro
+
+    const labelRejectionReason: LabelRejectionReason | null = hasReadableNutritionLabel
+      ? null
+      : rawReason ??
+        (detectedCat === 'front_of_pack_no_label' ? 'front_of_pack' : 'blurry_or_glare')
+
+    const calories = hasReadableNutritionLabel ? sanitized.caloriesPer100g : null
+    const protein = hasReadableNutritionLabel ? sanitized.protein : null
+    const fat = hasReadableNutritionLabel ? sanitized.fat : null
+    const fiber = hasReadableNutritionLabel ? sanitized.fiber : null
+    const moisture = hasReadableNutritionLabel ? sanitized.moisture : null
+
+    const resolvedCategory: FoodCategory = sanitized.category
+    const packageWeight = sanitized.packageWeight
     const price = typeof scanRes.price === 'number' ? scanRes.price : null
-    const confidence = (scanRes.confidence as 'high' | 'medium' | 'low') || 'high'
-    const suitability = scanRes.suitability as 'safe' | 'caution' | 'unsafe' | 'unknown' | undefined
+    const confidence =
+      (scanRes.confidence as 'high' | 'medium' | 'low') ||
+      (hasReadableNutritionLabel ? 'high' : labelRejectionReason === 'front_of_pack' ? 'medium' : 'low')
+    const suitability = hasReadableNutritionLabel
+      ? (scanRes.suitability as 'safe' | 'caution' | 'unsafe' | 'unknown' | undefined)
+      : 'unknown'
     const suitabilityNote = typeof scanRes.suitabilityNote === 'string' ? scanRes.suitabilityNote : undefined
-    const ingredients = Array.isArray(scanRes.ingredients) ? (scanRes.ingredients as string[]) : undefined
+    const ingredients =
+      hasReadableNutritionLabel && Array.isArray(scanRes.ingredients)
+        ? (scanRes.ingredients as string[])
+        : []
+    const rawNutritionText =
+      typeof scanRes.rawNutritionText === 'string' && scanRes.rawNutritionText.trim()
+        ? scanRes.rawNutritionText.trim()
+        : undefined
+
+    const resolvedDetectedCategory: ScannedFoodData['detectedCategory'] =
+      labelRejectionReason === 'front_of_pack' || detectedCat === 'front_of_pack_no_label'
+        ? 'front_of_pack_no_label'
+        : detectedCat === 'whole_or_human_food'
+          ? 'whole_or_human_food'
+          : 'pet_food_label'
 
     return {
       productName,
       product: productName,
       brand,
-      species,
-      category: 'dry',
+      species: resolvedSpecies,
+      targetSpecies: rawTargetSpecies,
+      category: resolvedCategory,
+      foodType: resolvedCategory,
       calories,
       caloriesPer100g: calories,
       protein,
@@ -306,8 +459,12 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
       suitability,
       suitabilityNote,
       ingredients,
+      rawNutritionText,
       isFoodItem: true,
-      detectedCategory: detectedCat === 'whole_or_human_food' ? 'whole_or_human_food' : 'pet_food_label',
+      detectedCategory: resolvedDetectedCategory,
+      hasGuaranteedAnalysis: hasReadableNutritionLabel,
+      hasReadableNutritionLabel,
+      labelRejectionReason,
       imageUrl,
     }
   }
@@ -326,56 +483,153 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
     setUploadError(null)
     setIsAnalyzing(true)
 
-    try {
-      // Compress/resize on canvas (max width 1024px, JPEG quality 0.8) for fast 1-2s vision scans
-      const { base64, mimeType, dataUrl } = await compressImage(file, 1024, 0.8)
+    let scanStarted = false
+    let abortController: AbortController | null = null
 
-      // Upload to Supabase Storage in parallel if configured
-      const storageUrlPromise = supabaseStorage.uploadImage(file, 'food-labels', 'scans').catch(() => null)
+    try {
+      // Compress/resize on canvas (1600px max dimension, JPEG quality 0.88) for preview, storage, and Vision fallback
+      const { base64, mimeType, dataUrl, blob } = await compressImage(file, 1600, 0.88)
+
+      abortController = new AbortController()
+      const scanId = onScanBegin(dataUrl, abortController)
+      scanStarted = true
+
+      // Upload compressed image to Supabase Storage in the background (never blocks results)
+      void supabaseStorage
+        .uploadImage(blob, 'food-labels', 'scans')
+        .then((cloudUrl) => {
+          if (!abortController?.signal.aborted && cloudUrl && /^https?:\/\//.test(cloudUrl)) {
+            onImageUploaded?.(cloudUrl, scanId)
+          }
+        })
+        .catch(() => {})
 
       const petSpecies = activePet?.species || 'dog'
       const fallbackName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ') || 'Scanned Food'
+      const petProfile = activePet
+        ? {
+            name: activePet.name,
+            species: activePet.species,
+            breed: activePet.breed || 'Pet',
+            ageMonths: (activePet.age || 1) * 12,
+            weightKg: activePet.weight || 10,
+            lifeStage: activePet.lifeStage,
+            neutered: activePet.neutered,
+            dailyCalorieTarget: activePet.dailyCalorieTarget,
+            dietaryPreference: activePet.dietaryPreference,
+            preferredFoods: activePet.preferredFoods,
+            avoidedFoods: activePet.avoidedFoods,
+          }
+        : null
 
       let scanRes: Partial<ScanResult> | null = null
       let proxyErrorMsg: string | null = null
 
-      // 1. Try real server-side Gemini AI vision extraction proxy
+      // Stage 1: Free local Tesseract.js OCR + deterministic nutrition regex parser
       try {
-        const proxyRes = await api.scanLabelProxy(base64, mimeType, activePet || undefined)
-        if (proxyRes && (proxyRes.brand || proxyRes.product || proxyRes.productName || proxyRes.isFoodItem !== undefined)) {
-          scanRes = proxyRes as Partial<ScanResult>
+        const ocr = await runLocalOcr(file, abortController.signal)
+        if (abortController.signal.aborted) return
+
+        const parsedOcr = parseNutritionFromOcrText(ocr.text)
+
+        // Stage 2: Fast text-only Gemini analysis when local OCR clearly extracted a nutrition table
+        if (ocr.confidence >= 45 && parsedOcr.foundMacroCount >= 2) {
+          let textAiRes: Partial<ScanResult> | null = null
+
+          if (scanProxyAvailable !== false) {
+            try {
+              const proxyTextRes = await api.analyzeLabelTextProxy(
+                ocr.text,
+                parsedOcr as unknown as Record<string, unknown>,
+                activePet || undefined,
+                abortController.signal
+              )
+              if (proxyTextRes && (proxyTextRes.brand || proxyTextRes.product || proxyTextRes.isFoodItem !== undefined)) {
+                scanProxyAvailable = true
+                textAiRes = proxyTextRes as Partial<ScanResult>
+              }
+            } catch (proxyTextErr) {
+              if (abortController.signal.aborted) return
+              if (isUnreachableProxyError(proxyTextErr)) {
+                scanProxyAvailable = false
+              }
+              console.warn('Server-side analyze-text proxy failed:', proxyTextErr)
+            }
+          }
+
+          if (textAiRes) {
+            // Anchor deterministic OCR numbers so Gemini cannot drift printed digits
+            scanRes = {
+              ...textAiRes,
+              crudeProteinPct: parsedOcr.crudeProteinPct ?? textAiRes.crudeProteinPct,
+              crudeFatPct: parsedOcr.crudeFatPct ?? textAiRes.crudeFatPct,
+              crudeFiberPct: parsedOcr.crudeFiberPct ?? textAiRes.crudeFiberPct,
+              moisturePct: parsedOcr.moisturePct ?? textAiRes.moisturePct,
+              caloriesPer100g: parsedOcr.caloriesPer100g ?? textAiRes.caloriesPer100g,
+              packageWeight: parsedOcr.packageWeight ?? textAiRes.packageWeight,
+              price: parsedOcr.price ?? textAiRes.price,
+              rawNutritionText:
+                (typeof textAiRes.rawNutritionText === 'string' && textAiRes.rawNutritionText.trim()) ||
+                parsedOcr.matchedLines.join('\n') ||
+                ocr.text.trim().slice(0, 600),
+            }
+          }
         }
-      } catch (proxyErr) {
-        console.warn('Server-side scan proxy failed:', proxyErr)
-        proxyErrorMsg =
-          proxyErr instanceof Error && proxyErr.message
-            ? proxyErr.message
-            : null
+      } catch (ocrErr) {
+        if (abortController.signal.aborted) return
+        console.warn('Local Tesseract OCR skipped/failed, falling back to Gemini Vision:', ocrErr)
       }
 
-      // 2. If server proxy failed or returned empty, report a real error (no mock/fake data!)
+      // Stage 3: Gemini Vision fallback for glossy/curved/non-English bags or rejected front-of-pack photos
+      if (!scanRes && !abortController.signal.aborted && scanProxyAvailable !== false) {
+        try {
+          const proxyRes = await api.scanLabelProxy(
+            base64,
+            mimeType,
+            activePet || undefined,
+            abortController.signal
+          )
+          if (proxyRes && (proxyRes.brand || proxyRes.product || proxyRes.productName || proxyRes.isFoodItem !== undefined)) {
+            scanProxyAvailable = true
+            scanRes = proxyRes as Partial<ScanResult>
+          }
+        } catch (proxyErr) {
+          if (abortController.signal.aborted) return
+          if (isUnreachableProxyError(proxyErr)) {
+            scanProxyAvailable = false
+          }
+          console.warn('Server-side scan proxy failed:', proxyErr)
+          proxyErrorMsg =
+            proxyErr instanceof Error && proxyErr.message
+              ? proxyErr.message
+              : null
+        }
+      }
+
+      if (abortController.signal.aborted) return
+
+      // If both local OCR + text AI and Gemini Vision failed, report a real error (no mock/fake data!)
       if (!scanRes) {
         const errorMsg = proxyErrorMsg
           ? `AI scan failed: ${proxyErrorMsg}`
           : 'Could not analyze food label. Please ensure the image is clear and well-lit, or try again.'
-        setUploadError(errorMsg)
-        addToast(errorMsg, 'error')
-        setIsAnalyzing(false)
+        onScanError(errorMsg)
         return
       }
 
-      const cloudUrl = await storageUrlPromise
-      const finalUrl = cloudUrl || dataUrl
-
-      const mappedData = mapScanResultToScannedData(scanRes, fallbackName, finalUrl, petSpecies)
-      setIsAnalyzing(false)
-      onStartScan(mappedData, finalUrl)
+      const mappedData = mapScanResultToScannedData(scanRes, fallbackName, dataUrl, petSpecies)
+      onScanSuccess(mappedData, dataUrl)
     } catch (err: unknown) {
+      if (abortController?.signal.aborted) return
       console.error('Processing image error:', err)
       const errorMsg = err instanceof Error ? err.message : 'Failed to process image.'
-      setUploadError(errorMsg)
-      addToast(errorMsg, 'error')
-      setIsAnalyzing(false)
+      if (scanStarted) {
+        onScanError(errorMsg)
+      } else {
+        setUploadError(errorMsg)
+        addToast(errorMsg, 'error')
+        setIsAnalyzing(false)
+      }
     }
   }
 
@@ -423,20 +677,10 @@ export default function ScannerUpload({ onStartScan, activePet }: ScannerUploadP
         </p>
       </div>
 
-      {isAnalyzing && (
-        <div className="animate-fade-in flex items-center justify-center gap-3 rounded-2xl border border-brand-sage/30 bg-brand-sage/10 p-5 text-sm text-foreground shadow-sm">
-          <Loader2 className="h-6 w-6 animate-spin text-brand-accent shrink-0" />
-          <div>
-            <p className="font-bold text-base">Analyzing packaging with Gemini Vision AI...</p>
-            <p className="text-xs text-foreground/70">Extracting guaranteed analysis & suitability (~1–2s)</p>
-          </div>
-        </div>
-      )}
-
-      {uploadError && (
+      {(uploadError || externalError) && (
         <div className="animate-fade-in flex items-center gap-3 rounded-xl border border-brand-alert/20 bg-brand-alert/10 p-4 text-sm text-destructive">
           <AlertTriangle className="h-5 w-5 shrink-0" />
-          <span className="font-medium">{uploadError}</span>
+          <span className="font-medium">{uploadError || externalError}</span>
         </div>
       )}
 

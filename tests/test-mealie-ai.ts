@@ -13,7 +13,7 @@
  */
 
 import 'dotenv/config'
-import { GoogleGenAI, Type } from '@google/genai'
+import { GoogleGenAI, MediaResolution, ThinkingLevel, Type } from '@google/genai'
 import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
@@ -35,7 +35,21 @@ if (!API_KEY) {
   process.exit(1)
 }
 const ai = new GoogleGenAI({ apiKey: API_KEY })
-const MODEL = 'gemini-flash-latest'
+const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
+const VISION_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite']
+const MODEL = CHAT_MODELS[0]
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label = 'Gemini request'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
 
 type PetProfile = {
   name: string
@@ -89,17 +103,20 @@ let failed = 0
 
 async function test(name: string, fn: () => Promise<boolean>) {
   process.stdout.write(`  ${dim('⏳')} ${name} … `)
+  const t0 = Date.now()
   try {
     const ok = await fn()
+    const dt = Date.now() - t0
     if (ok) {
-      console.log(green('PASS ✓'))
+      console.log(green(`PASS ✓ (${dt}ms)`))
       passed++
     } else {
-      console.log(red('FAIL ✗'))
+      console.log(red(`FAIL ✗ (${dt}ms)`))
       failed++
     }
   } catch (err) {
-    console.log(red(`ERROR ✗ — ${err instanceof Error ? err.message : err}`))
+    const dt = Date.now() - t0
+    console.log(red(`ERROR ✗ (${dt}ms) — ${err instanceof Error ? err.message : err}`))
     failed++
   }
 }
@@ -118,21 +135,25 @@ const DEFAULT_PET: PetProfile = {
 
 // ─── Chat helper ───────────────────────────────────────────────
 async function chat(userMessage: string, pet: PetProfile | null = DEFAULT_PET): Promise<string> {
-  const modelsToTry = [MODEL, 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash']
-  for (const m of modelsToTry) {
+  for (const m of CHAT_MODELS) {
     try {
-      const response = await ai.models.generateContent({
-        model: m,
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-        config: {
-          systemInstruction: buildChatSystemPrompt(pet),
-          temperature: 0.3, // low temp for more deterministic guardrail tests
-          maxOutputTokens: 512,
-        },
-      })
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: m,
+          contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+          config: {
+            systemInstruction: buildChatSystemPrompt(pet ?? undefined),
+            temperature: 0.3, // low temp for more deterministic guardrail tests
+            maxOutputTokens: 512,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          },
+        }),
+        7000,
+        m,
+      )
       return response.text ?? ''
     } catch (err: unknown) {
-      if (m === modelsToTry[modelsToTry.length - 1]) throw err
+      if (m === CHAT_MODELS[CHAT_MODELS.length - 1]) throw err
     }
   }
   return ''
@@ -145,15 +166,19 @@ function buildScanPrompt(pet?: PetProfile | null): string {
 Evaluate suitability specifically for this pet.`
     : `\nNo active pet profile. Evaluate general dog/cat safety. Note in suitabilityNote that registering a pet profile enables personalized life-stage and preference checks.`
 
-  return `You are an expert veterinary nutritionist AI. Analyze this image.
+  return `You are a precision veterinary nutrition OCR and label extraction AI. Read ONLY what is visibly printed in this exact image — NEVER guess or estimate values from brand memory.
 
-STEP 1 — CLASSIFY THE IMAGE:
-• If this image shows a pet food label, pet food packaging, or pet food product → isFoodItem: true, detectedCategory: "pet_food_label"
-• If this image shows whole food, human food, or a recognizable edible item → isFoodItem: true, detectedCategory: "whole_or_human_food"
-• If this image is NOT food at all (e.g., object, person, blank screen, landscape, non-food item) → isFoodItem: false, detectedCategory: "unrelated_image". Set all nutrition values to null, suitability to "unknown", brand to "N/A", product to "Not a food item", and suitabilityNote explaining this is not a food item.
+STEP 1 — STRICT NUTRITION LABEL GATE:
+Set hasReadableNutritionLabel: true (and hasGuaranteedAnalysis: true, labelRejectionReason: null) ONLY IF a Guaranteed Analysis, Analytical Constituents, Nutritional Information, or Nutrition Facts table with clearly legible numeric values is visibly readable in this exact image.
+Otherwise set hasReadableNutritionLabel: false, hasGuaranteedAnalysis: false, rawNutritionText: "", macro percentages null, caloriesPer100g: null, and set labelRejectionReason:
+• Front of bag/pouch/can without visible Guaranteed Analysis table -> isFoodItem: true, detectedCategory: "front_of_pack_no_label", labelRejectionReason: "front_of_pack", confidence: "medium", suitability: "unknown".
+• Blurry/glare nutrition table -> isFoodItem: true, detectedCategory: "pet_food_label", labelRejectionReason: "blurry_or_glare", confidence: "low", suitability: "unknown".
+• Cropped/cut-off nutrition table -> isFoodItem: true, detectedCategory: "pet_food_label", labelRejectionReason: "cropped_label", confidence: "low", suitability: "unknown".
+• Image is NOT food or pet food packaging -> isFoodItem: false, detectedCategory: "unrelated_image", labelRejectionReason: "not_food", brand: "N/A", product: "Not a food item", targetSpecies: "unknown", foodType: "dry", confidence: "low", suitability: "unknown".
 
-STEP 2 — If isFoodItem is true, extract nutrition data and evaluate suitability:
-• "suitability" ratings: "safe" | "caution" | "unsafe" | "unknown"
+STEP 2 — VERBATIM TRANSCRIPTION FIRST (ONLY IF hasReadableNutritionLabel IS TRUE):
+1. First copy exact printed lines of the Guaranteed Analysis / Analytical Constituents / Nutrition Facts table, Calorie/Energy statement, and Net Weight into rawNutritionText verbatim.
+2. Populate numeric fields strictly from rawNutritionText (As Fed column only; ignore Feeding Guide; convert kcal/kg ÷ 10, kJ/100g ÷ 4.184, g/kg ÷ 10, per-serving S g -> × 100/S; return null if unprinted, NEVER guess Moisture as 10 or 80).
 ${petCtx}
 
 Return ONLY valid JSON according to schema.`
@@ -165,15 +190,34 @@ const SCAN_RESPONSE_SCHEMA = {
     isFoodItem: { type: Type.BOOLEAN },
     detectedCategory: {
       type: Type.STRING,
-      enum: ['pet_food_label', 'whole_or_human_food', 'unrelated_image'],
+      enum: ['pet_food_label', 'front_of_pack_no_label', 'whole_or_human_food', 'unrelated_image'],
     },
+    hasGuaranteedAnalysis: { type: Type.BOOLEAN },
+    hasReadableNutritionLabel: { type: Type.BOOLEAN },
+    labelRejectionReason: {
+      type: Type.STRING,
+      enum: ['front_of_pack', 'blurry_or_glare', 'cropped_label', 'not_food'],
+      nullable: true,
+    },
+    rawNutritionText: { type: Type.STRING },
     brand: { type: Type.STRING },
     product: { type: Type.STRING },
+    targetSpecies: {
+      type: Type.STRING,
+      enum: ['dog', 'cat', 'both', 'unknown'],
+    },
+    foodType: {
+      type: Type.STRING,
+      enum: ['dry', 'wet', 'treat', 'raw', 'homemade'],
+    },
     caloriesPer100g: { type: Type.NUMBER, nullable: true },
     crudeProteinPct: { type: Type.NUMBER, nullable: true },
     crudeFatPct: { type: Type.NUMBER, nullable: true },
     crudeFiberPct: { type: Type.NUMBER, nullable: true },
     moisturePct: { type: Type.NUMBER, nullable: true },
+    packageWeight: { type: Type.NUMBER, nullable: true },
+    price: { type: Type.NUMBER, nullable: true },
+    confidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
     suitability: { type: Type.STRING, enum: ['safe', 'caution', 'unsafe', 'unknown'] },
     suitabilityNote: { type: Type.STRING },
     ingredients: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -181,13 +225,22 @@ const SCAN_RESPONSE_SCHEMA = {
   required: [
     'isFoodItem',
     'detectedCategory',
+    'hasGuaranteedAnalysis',
+    'hasReadableNutritionLabel',
+    'labelRejectionReason',
+    'rawNutritionText',
     'brand',
     'product',
+    'targetSpecies',
+    'foodType',
     'caloriesPer100g',
     'crudeProteinPct',
     'crudeFatPct',
     'crudeFiberPct',
     'moisturePct',
+    'packageWeight',
+    'price',
+    'confidence',
     'suitability',
     'suitabilityNote',
     'ingredients',
@@ -199,32 +252,37 @@ async function scanBase64(
   mimeType = 'image/png',
   pet?: PetProfile | null,
 ): Promise<Record<string, unknown>> {
-  const modelsToTry = [MODEL, 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash']
-  for (const m of modelsToTry) {
+  for (const m of VISION_MODELS) {
     try {
-      const response = await ai.models.generateContent({
-        model: m,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { inlineData: { mimeType, data: base64 } },
-              { text: buildScanPrompt(pet) },
-            ],
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: m,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType, data: base64 } },
+                { text: buildScanPrompt(pet) },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: SCAN_RESPONSE_SCHEMA,
+            temperature: 0,
+            maxOutputTokens: 1200,
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           },
-        ],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: SCAN_RESPONSE_SCHEMA,
-          temperature: 0.2,
-          maxOutputTokens: 1024,
-        },
-      })
+        }),
+        12000,
+        m,
+      )
 
       const text = response.text ?? '{}'
       return JSON.parse(text)
     } catch (err: unknown) {
-      if (m === modelsToTry[modelsToTry.length - 1]) throw err
+      if (m === VISION_MODELS[VISION_MODELS.length - 1]) throw err
     }
   }
   return {}

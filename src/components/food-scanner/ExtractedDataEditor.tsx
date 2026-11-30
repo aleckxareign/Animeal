@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import {
   Edit3,
   Check,
@@ -18,18 +18,28 @@ import {
 import type { Species, FoodCategory } from '../../types'
 import type { ScannedFoodData } from './ScannerUpload'
 import { formatMoney } from '../../utils/formatters'
+import { estimateCaloriesPer100g } from '../../utils/calories'
 
 type ExtractedDataEditorProps = {
   data: ScannedFoodData
   onUpdate: (updated: ScannedFoodData) => void
+  openEditTrigger?: number
 }
 
 export default function ExtractedDataEditor({
   data,
   onUpdate,
+  openEditTrigger = 0,
 }: ExtractedDataEditorProps) {
   const [isEditing, setIsEditing] = useState(false)
   const [formData, setFormData] = useState<ScannedFoodData>(data)
+
+  useEffect(() => {
+    if (openEditTrigger > 0) {
+      setFormData(data)
+      setIsEditing(true)
+    }
+  }, [openEditTrigger, data])
 
   const handleStartEdit = () => {
     setFormData(data)
@@ -47,9 +57,11 @@ export default function ExtractedDataEditor({
     const fat = formData.fat !== null && formData.fat !== undefined ? Number(formData.fat) : null
     const fiber = formData.fiber !== null && formData.fiber !== undefined ? Number(formData.fiber) : null
     const moisture = formData.moisture !== null && formData.moisture !== undefined ? Number(formData.moisture) : null
+    const enteredMacros = (protein ?? 0) > 0 || (fat ?? 0) > 0 || (moisture ?? 0) > 0
 
     onUpdate({
       ...formData,
+      product: formData.productName,
       calories,
       caloriesPer100g: calories,
       protein,
@@ -62,6 +74,13 @@ export default function ExtractedDataEditor({
       moisturePct: moisture,
       packageWeight: formData.packageWeight ? Number(formData.packageWeight) : null,
       price: formData.price !== null ? Number(formData.price) : null,
+      hasGuaranteedAnalysis: enteredMacros ? true : formData.hasGuaranteedAnalysis,
+      hasReadableNutritionLabel: enteredMacros ? true : formData.hasReadableNutritionLabel,
+      labelRejectionReason: enteredMacros ? null : formData.labelRejectionReason,
+      detectedCategory:
+        enteredMacros && formData.detectedCategory === 'front_of_pack_no_label'
+          ? 'pet_food_label'
+          : formData.detectedCategory,
     })
     setIsEditing(false)
   }
@@ -88,6 +107,17 @@ export default function ExtractedDataEditor({
   }[data.confidence]
 
   const ConfidenceIcon = confidenceConfig.icon
+  const printedCalories = data.calories ?? data.caloriesPer100g ?? null
+  const estimatedCalories =
+    printedCalories !== null
+      ? null
+      : estimateCaloriesPer100g({
+          protein: data.protein ?? data.crudeProteinPct,
+          fat: data.fat ?? data.crudeFatPct,
+          fiber: data.fiber ?? data.crudeFiberPct,
+          moisture: data.moisture ?? data.moisturePct,
+          category: data.category,
+        })
 
   return (
     <div className="rounded-2xl border border-foreground/10 bg-card p-5 sm:p-6 shadow-sm">
@@ -250,8 +280,19 @@ export default function ExtractedDataEditor({
               <div>
                 <p className="text-xs text-foreground/60">Energy Density</p>
                 <p className="text-sm font-bold text-foreground">
-                  {data.calories ?? data.caloriesPer100g ? `${data.calories ?? data.caloriesPer100g} kcal` : 'Estimated ~340 kcal'}{' '}
-                  <span className="text-xs font-normal text-foreground/60">/ 100g</span>
+                  {printedCalories !== null ? (
+                    <>
+                      {printedCalories} kcal{' '}
+                      <span className="text-xs font-normal text-foreground/60">/ 100g</span>
+                    </>
+                  ) : estimatedCalories !== null ? (
+                    <>
+                      Est. ~{estimatedCalories} kcal{' '}
+                      <span className="text-xs font-normal text-foreground/60">/ 100g (Atwater)</span>
+                    </>
+                  ) : (
+                    <span className="text-foreground/60">Not printed</span>
+                  )}
                 </p>
               </div>
             </div>
@@ -280,6 +321,17 @@ export default function ExtractedDataEditor({
               </div>
             </div>
           </div>
+
+          {data.rawNutritionText && (
+            <details className="rounded-xl border border-foreground/10 bg-background/30 px-3.5 py-2.5 text-xs">
+              <summary className="cursor-pointer font-semibold text-foreground/70 hover:text-foreground select-none">
+                View raw label text read by AI
+              </summary>
+              <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-foreground/75">
+                {data.rawNutritionText}
+              </pre>
+            </details>
+          )}
         </div>
       ) : (
         /* Edit Mode Form */
@@ -365,7 +417,7 @@ export default function ExtractedDataEditor({
                 onChange={(e) =>
                   setFormData({
                     ...formData,
-                    calories: e.target.value ? Number(e.target.value) : null,
+                    calories: e.target.value !== '' ? Number(e.target.value) : null,
                   })
                 }
                 placeholder="e.g. 350"
@@ -385,7 +437,7 @@ export default function ExtractedDataEditor({
                 onChange={(e) =>
                   setFormData({
                     ...formData,
-                    packageWeight: e.target.value ? Number(e.target.value) : null,
+                    packageWeight: e.target.value !== '' ? Number(e.target.value) : null,
                   })
                 }
                 placeholder="e.g. 1500"
@@ -409,7 +461,7 @@ export default function ExtractedDataEditor({
                 onChange={(e) =>
                   setFormData({
                     ...formData,
-                    protein: e.target.value ? Number(e.target.value) : null,
+                    protein: e.target.value !== '' ? Number(e.target.value) : null,
                   })
                 }
                 className="w-full rounded-xl border border-foreground/20 bg-card px-3 py-2 text-sm font-medium text-foreground focus:border-brand-sage focus:outline-none focus:ring-1 focus:ring-brand-sage"
@@ -429,7 +481,7 @@ export default function ExtractedDataEditor({
                 onChange={(e) =>
                   setFormData({
                     ...formData,
-                    fat: e.target.value ? Number(e.target.value) : null,
+                    fat: e.target.value !== '' ? Number(e.target.value) : null,
                   })
                 }
                 className="w-full rounded-xl border border-foreground/20 bg-card px-3 py-2 text-sm font-medium text-foreground focus:border-brand-sage focus:outline-none focus:ring-1 focus:ring-brand-sage"
@@ -449,7 +501,7 @@ export default function ExtractedDataEditor({
                 onChange={(e) =>
                   setFormData({
                     ...formData,
-                    fiber: e.target.value ? Number(e.target.value) : null,
+                    fiber: e.target.value !== '' ? Number(e.target.value) : null,
                   })
                 }
                 className="w-full rounded-xl border border-foreground/20 bg-card px-3 py-2 text-sm font-medium text-foreground focus:border-brand-sage focus:outline-none focus:ring-1 focus:ring-brand-sage"
@@ -469,7 +521,7 @@ export default function ExtractedDataEditor({
                 onChange={(e) =>
                   setFormData({
                     ...formData,
-                    moisture: e.target.value ? Number(e.target.value) : null,
+                    moisture: e.target.value !== '' ? Number(e.target.value) : null,
                   })
                 }
                 className="w-full rounded-xl border border-foreground/20 bg-card px-3 py-2 text-sm font-medium text-foreground focus:border-brand-sage focus:outline-none focus:ring-1 focus:ring-brand-sage"
@@ -488,7 +540,7 @@ export default function ExtractedDataEditor({
                 onChange={(e) =>
                   setFormData({
                     ...formData,
-                    price: e.target.value ? Number(e.target.value) : null,
+                    price: e.target.value !== '' ? Number(e.target.value) : null,
                   })
                 }
                 placeholder="e.g. 155"
