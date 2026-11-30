@@ -94,10 +94,10 @@ export async function handleAiChat(req, res) {
   }
 
   const candidateModels = [
+    'gemini-3.8-flash',
     'gemini-flash-latest',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
     'gemini-3.1-flash-lite',
+    'gemini-2.5-flash',
   ]
 
   let lastErr = null
@@ -242,29 +242,31 @@ Return ONLY a valid JSON object (no markdown, no backticks, no code fence).`
       thinkingConfig: { thinkingBudget: 0 },
     }
 
-    let response
-    try {
-      response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents,
-        config,
-      })
-    } catch (modelErr) {
-      if (
-        modelErr.status === 503 ||
-        modelErr.message?.includes('503') ||
-        modelErr.message?.includes('capacity') ||
-        modelErr.message?.includes('overloaded') ||
-        modelErr.message?.includes('RESOURCE_EXHAUSTED')
-      ) {
+    const scanModels = [
+      'gemini-3.8-flash',
+      'gemini-flash-latest',
+      'gemini-3.1-flash-lite',
+      'gemini-2.5-flash',
+    ]
+
+    let response = null
+    let lastScanErr = null
+    for (const model of scanModels) {
+      try {
         response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash-lite',
+          model,
           contents,
           config,
         })
-      } else {
-        throw modelErr
+        if (response?.text) break
+      } catch (modelErr) {
+        lastScanErr = modelErr
+        continue
       }
+    }
+
+    if (!response) {
+      throw lastScanErr || new Error('All Gemini scan models failed')
     }
 
     const text = response.text || '{}'
