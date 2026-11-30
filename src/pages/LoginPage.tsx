@@ -304,7 +304,7 @@ export default function LoginPage() {
               onClick={toggleTheme}
               className={`group relative inline-flex h-8 w-16 shrink-0 items-center rounded-full p-1 transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-emerald-300/50 cursor-pointer shadow-md ${
                 theme === 'dark'
-                  ? 'bg-[#18181b] border border-white/20'
+                  ? 'bg-[#0b1818] border border-white/25'
                   : 'bg-[#e2e8f0] border border-border/80'
               }`}
               aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
@@ -322,7 +322,7 @@ export default function LoginPage() {
                 <Moon
                   className={`size-3.5 transition-all duration-300 ${
                     theme === 'dark'
-                      ? 'text-white scale-100 opacity-100'
+                      ? 'text-emerald-200 scale-100 opacity-100'
                       : 'text-muted-foreground scale-75 opacity-0'
                   }`}
                 />
@@ -332,7 +332,7 @@ export default function LoginPage() {
               <span
                 className={`relative z-10 inline-block size-6 transform rounded-full shadow-md transition-transform duration-300 ease-in-out ${
                   theme === 'dark'
-                    ? 'translate-x-0 bg-card ring-1 ring-black/10'
+                    ? 'translate-x-0 bg-white ring-1 ring-white/20'
                     : 'translate-x-8 bg-[#1e293b] ring-1 ring-white/10'
                 }`}
               />
@@ -388,7 +388,7 @@ export default function LoginPage() {
           <div className="w-full max-w-md mx-auto">
             
             {/* Top Segmented Pill Tabs */}
-            <div className="mb-6 flex rounded-full bg-muted dark:bg-[#0e1d1d] p-1 text-xs font-bold text-muted-foreground dark:text-muted-foreground shadow-inner">
+            <div className="mb-6 flex rounded-full bg-muted dark:bg-[#0b1818] dark:border dark:border-white/10 p-1 text-xs font-bold text-muted-foreground dark:text-slate-400 shadow-inner">
               <button
                 type="button"
                 onClick={() => {
@@ -398,7 +398,7 @@ export default function LoginPage() {
                 }}
                 className={`flex-1 rounded-full py-2.5 transition-all duration-200 text-center cursor-pointer ${
                   mode === 'signin'
-                    ? 'bg-card dark:bg-[#1a3333] text-foreground dark:text-white shadow-sm'
+                    ? 'bg-card dark:bg-[#1e3d3d] text-foreground dark:text-white shadow-sm dark:ring-1 dark:ring-emerald-400/35'
                     : 'hover:text-foreground dark:hover:text-white'
                 }`}
               >
@@ -413,7 +413,7 @@ export default function LoginPage() {
                 }}
                 className={`flex-1 rounded-full py-2.5 transition-all duration-200 text-center cursor-pointer ${
                   mode === 'signup'
-                    ? 'bg-card dark:bg-[#1a3333] text-foreground dark:text-white shadow-sm'
+                    ? 'bg-card dark:bg-[#1e3d3d] text-foreground dark:text-white shadow-sm dark:ring-1 dark:ring-emerald-400/35'
                     : 'hover:text-foreground dark:hover:text-white'
                 }`}
               >
@@ -429,7 +429,12 @@ export default function LoginPage() {
                     isGoogleButtonReady ? 'block' : 'hidden'
                   }`}
                 >
-                  <div ref={googleButtonRef} className="w-full flex justify-center" />
+                  {/* colorScheme: 'light' prevents Chromium from painting a solid white canvas behind the Google GIS iframe in dark mode */}
+                  <div
+                    ref={googleButtonRef}
+                    style={{ colorScheme: 'light' }}
+                    className="inline-flex justify-center overflow-hidden rounded-full"
+                  />
                 </div>
               )}
 
