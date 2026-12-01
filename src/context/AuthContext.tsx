@@ -267,31 +267,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await supabaseAuth.signOut()
   }, [])
 
-  const updateProfile = useCallback(async (updates: { fullName?: string; avatarUrl?: string }) => {
-    try {
-      setUser((prev) => {
-        if (!prev) return null
-        return {
-          ...prev,
-          fullName: updates.fullName !== undefined ? updates.fullName : prev.fullName,
-          avatarUrl: updates.avatarUrl !== undefined ? updates.avatarUrl : prev.avatarUrl,
-        }
-      })
+  const userId = user?.id ?? null
+  const userEmail = user?.email ?? ''
 
-      if (isSupabaseConfigured && supabase) {
-        const { error } = await supabase.auth.updateUser({
-          data: {
-            full_name: updates.fullName,
-            avatar_url: updates.avatarUrl,
-          },
+  const updateProfile = useCallback(
+    async (updates: { fullName?: string; avatarUrl?: string }) => {
+      try {
+        setUser((prev) => {
+          if (!prev) return null
+          return {
+            ...prev,
+            fullName: updates.fullName !== undefined ? updates.fullName : prev.fullName,
+            avatarUrl: updates.avatarUrl !== undefined ? updates.avatarUrl : prev.avatarUrl,
+          }
         })
-        if (error) return { error }
+
+        if (isSupabaseConfigured && supabase) {
+          const { error } = await supabase.auth.updateUser({
+            data: {
+              full_name: updates.fullName,
+              avatar_url: updates.avatarUrl,
+            },
+          })
+          if (error) return { error }
+
+          if (userId && userId !== 'demo-user-id') {
+            const { error: profileError } = await supabase.from('profiles').upsert(
+              {
+                id: userId,
+                email: userEmail,
+                ...(updates.fullName !== undefined ? { full_name: updates.fullName } : {}),
+                ...(updates.avatarUrl !== undefined ? { avatar_url: updates.avatarUrl } : {}),
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'id' }
+            )
+            if (profileError) {
+              console.warn('Could not sync profile update to public.profiles:', profileError.message)
+            }
+          }
+        }
+        return { error: null }
+      } catch (err: unknown) {
+        return { error: err instanceof Error ? err : new Error(String(err)) }
       }
-      return { error: null }
-    } catch (err: unknown) {
-      return { error: err instanceof Error ? err : new Error(String(err)) }
-    }
-  }, [])
+    },
+    [userId, userEmail]
+  )
 
   const isLoggedIn = Boolean(user)
 

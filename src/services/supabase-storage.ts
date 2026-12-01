@@ -6,12 +6,12 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase'
  */
 export const supabaseStorage = {
   /**
-   * Upload an image to a Supabase bucket (defaults to 'food-labels')
-   * Returns a publicly accessible URL or null if upload fails.
+   * Upload an image to a Supabase bucket (defaults to 'food-scans').
+   * Returns a signed URL for private buckets ('food-scans') or public URL otherwise.
    */
   async uploadImage(
     file: File | Blob,
-    bucket = 'food-labels',
+    bucket = 'food-scans',
     folder = 'scans'
   ): Promise<string | null> {
     if (!isSupabaseConfigured) {
@@ -45,6 +45,17 @@ export const supabaseStorage = {
       if (error) {
         console.warn(`Supabase storage upload failed: ${error.message}. Using object URL fallback.`)
         return URL.createObjectURL(file)
+      }
+
+      if (bucket === 'food-scans') {
+        const { data: signedData, error: signedErr } = await supabase.storage
+          .from(bucket)
+          .createSignedUrl(data.path, 3600)
+        if (signedErr || !signedData?.signedUrl) {
+          console.warn('Could not create signed URL for food scan; using local object URL fallback.')
+          return URL.createObjectURL(file)
+        }
+        return signedData.signedUrl
       }
 
       const { data: publicData } = supabase.storage.from(bucket).getPublicUrl(data.path)

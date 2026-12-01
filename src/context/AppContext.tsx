@@ -14,6 +14,8 @@ import type {
   ScheduleTask,
   HouseholdMember,
   FoodItem,
+  ActivityTickerItem,
+  DailyHydrationPoint,
 } from '../types'
 import { loadFromStorage, saveToStorage, generateId } from '../utils/storage'
 import {
@@ -90,6 +92,7 @@ const previewState: AppState = {
     id: 'preview-water',
     petId: 'preview-bruno',
     amount: 450,
+    loggedBy: 'Maria',
     timestamp: previewDate.toISOString(),
   }],
   weightLogs: [{
@@ -117,6 +120,16 @@ const previewState: AppState = {
   customFoods: [],
 }
 
+type LogFeedingInput = Omit<
+  FeedingEntry,
+  'id' | 'timestamp' | 'calories' | 'protein' | 'fat' | 'fiber'
+> & {
+  calories?: number
+  protein?: number
+  fat?: number
+  fiber?: number
+}
+
 // ───────── Context type ─────────
 type AppContextType = AppState & {
   activePet: Pet | null
@@ -126,13 +139,15 @@ type AppContextType = AppState & {
   removePet: (id: string) => void
   setActivePet: (id: string) => void
   // Feeding actions
-  logFeeding: (entry: Omit<FeedingEntry, 'id' | 'timestamp' | 'calories' | 'protein' | 'fat' | 'fiber'> & { calories?: number; protein?: number; fat?: number; fiber?: number }) => void
+  logFeeding: (entry: LogFeedingInput) => void
+  logMeal: (entry: LogFeedingInput) => void
   undoFeeding: (id: string) => void
   getTodayFeedings: (petId: string) => FeedingEntry[]
   getTodayCalories: (petId: string) => number
   // Water actions
-  logWater: (petId: string, amount: number) => void
+  logWater: (petId: string, amount: number, loggedBy?: string) => void
   getTodayWater: (petId: string) => number
+  getHydrationTrend7Days: (petId: string) => DailyHydrationPoint[]
   // Weight actions
   logWeight: (petId: string, weight: number, notes?: string, date?: string) => void
   removeWeightLog: (id: string) => void
@@ -145,12 +160,23 @@ type AppContextType = AppState & {
   removeTask: (id: string) => void
   getPendingTasks: (petId: string) => ScheduleTask[]
   // Household actions
-  addMember: (name: string) => void
+  addMember: (
+    name: string,
+    options?: {
+      role?: HouseholdMember['role']
+      email?: string
+      status?: HouseholdMember['status']
+      avatarUrl?: string
+    }
+  ) => void
   removeMember: (id: string) => void
   // Custom food actions
   addCustomFood: (food: Omit<FoodItem, 'id' | 'verified' | 'isCustom'>) => void
+  updateCustomFood: (id: string, updates: Partial<FoodItem>) => void
   removeCustomFood: (id: string) => void
   getAllFoods: () => FoodItem[]
+  // Live activity ticker selector
+  getRecentActivity: (petId?: string, limit?: number) => ActivityTickerItem[]
 }
 
 const AppContext = createContext<AppContextType | null>(null)
@@ -158,6 +184,15 @@ const AppContext = createContext<AppContextType | null>(null)
 function getUserStorageKey(userId?: string | null): string | null {
   if (!userId) return null
   return userId === 'demo-user-id' ? 'app-state-demo' : `app-state-${userId}`
+}
+
+function toLocalDateKey(value: string | Date): string {
+  const d = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
+  const year = d.getFullYear()
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
 }
 
 // ───────── Provider ─────────
@@ -189,13 +224,16 @@ function AppProviderInner({
   userFullName: string | null
   preview: boolean
 }) {
+  const isCloudUser = Boolean(isSupabaseConfigured && userId && userId !== 'demo-user-id')
+
   const [state, setState] = useState<AppState>(() => {
     if (preview) return previewState
     const key = getUserStorageKey(userId)
     return key ? loadFromStorage(key, defaultState) : defaultState
   })
+  const [verifiedCloudFoods, setVerifiedCloudFoods] = useState<FoodItem[]>([])
 
-  // Persist changes only to the active authenticated user's isolated storage key
+  // Persist changes only to the active authenticated user's isolated cache key
   useEffect(() => {
     if (preview) return
     const key = getUserStorageKey(userId)
@@ -210,8 +248,8 @@ function AppProviderInner({
     let cancelled = false
 
     async function syncData() {
-      // 1. If Supabase is configured and a real authenticated user is signed in
-      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+      // 1. Single source of truth: Supabase PostgreSQL for authenticated users
+      if (isCloudUser && userId) {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return
         try {
           const [dbPets, dbFeedings, dbFoods, dbWater, dbWeight, dbTasks, dbHousehold] = await Promise.all([
@@ -231,8 +269,11 @@ function AppProviderInner({
             name: userFullName || 'Me',
             color: '#44632f',
             isOwner: true,
+            role: 'owner',
+            status: 'active',
           }
 
+          setVerifiedCloudFoods(dbFoods.filter((f) => f.verified))
           setState((prev) => ({
             ...prev,
             pets: dbPets,
@@ -257,7 +298,7 @@ function AppProviderInner({
         }
       }
 
-      // 2. Fallback to Express backend only for offline/demo mode
+      // 2. Fallback to Express backend strictly for offline/demo mode
       try {
         const [backendPets, backendHousehold, backendTasks, backendFeedings] = await Promise.all([
           api.getPets().catch(() => [] as Pet[]),
@@ -305,7 +346,7 @@ function AppProviderInner({
     return () => {
       cancelled = true
     }
-  }, [userId, userFullName, preview])
+  }, [isCloudUser, userId, userFullName, preview])
 
   const activePet =
     state.pets.find((p) => p.id === state.activePetId) ?? state.pets[0] ?? null
@@ -334,11 +375,9 @@ function AppProviderInner({
         activePetId: s.pets.length === 0 ? pet.id : s.activePetId,
       }))
 
-      // Persist to Supabase if logged in
-      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+      if (isCloudUser && userId) {
         supabaseDb.createPet(userId, pet).then((created) => {
           if (created) {
-            // Replace temporary client ID with Supabase UUID
             setState((s) => ({
               ...s,
               pets: s.pets.map((p) => (p.id === pet.id ? created : p)),
@@ -346,57 +385,74 @@ function AppProviderInner({
             }))
           }
         }).catch(() => {})
+      } else {
+        api.createPet(data).catch(() => {})
       }
 
-      // Persist to Express backend
-      api.createPet(data).catch(() => {})
       return pet
     },
-    [userId],
+    [isCloudUser, userId],
   )
 
-  const updatePet = useCallback((id: string, data: Partial<Pet>) => {
-    setState((s) => ({
-      ...s,
-      pets: s.pets.map((p) => {
-        if (p.id !== id) return p
-        const updated = { ...p, ...data }
-        // Recalculate targets if relevant fields changed
-        if (data.weight || data.species || data.lifeStage || data.neutered !== undefined) {
-          updated.dailyCalorieTarget = calculateDailyCalories(
-            updated.weight,
-            updated.species,
-            updated.lifeStage,
-            updated.neutered,
-          )
-          updated.waterGoal = calculateWaterGoal(updated.weight)
+  const updatePet = useCallback(
+    (id: string, data: Partial<Pet>) => {
+      const existingPet = state.pets.find((p) => p.id === id)
+      const nextPayload: Partial<Pet> = { ...data }
+
+      if (
+        existingPet &&
+        (data.weight !== undefined ||
+          data.species !== undefined ||
+          data.lifeStage !== undefined ||
+          data.neutered !== undefined)
+      ) {
+        const merged = { ...existingPet, ...data }
+        nextPayload.dailyCalorieTarget = calculateDailyCalories(
+          merged.weight,
+          merged.species,
+          merged.lifeStage,
+          merged.neutered,
+        )
+        nextPayload.waterGoal = calculateWaterGoal(merged.weight)
+      }
+
+      setState((s) => ({
+        ...s,
+        pets: s.pets.map((p) => (p.id === id ? { ...p, ...nextPayload } : p)),
+      }))
+
+      if (isCloudUser) {
+        supabaseDb.updatePet(id, nextPayload).catch(() => {})
+      } else {
+        api.updatePet(id, nextPayload).catch(() => {})
+      }
+    },
+    [state.pets, isCloudUser],
+  )
+
+  const removePet = useCallback(
+    (id: string) => {
+      setState((s) => {
+        const remaining = s.pets.filter((p) => p.id !== id)
+        return {
+          ...s,
+          pets: remaining,
+          activePetId: s.activePetId === id ? (remaining[0]?.id ?? null) : s.activePetId,
+          feedingLog: s.feedingLog.filter((f) => f.petId !== id),
+          waterLogs: s.waterLogs.filter((w) => w.petId !== id),
+          weightLogs: s.weightLogs.filter((w) => w.petId !== id),
+          tasks: s.tasks.filter((t) => t.petId !== id),
         }
-        return updated
-      }),
-    }))
+      })
 
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.updatePet(id, data).catch(() => {})
-    }
-    api.updatePet(id, data).catch(() => {})
-  }, [userId])
-
-  const removePet = useCallback((id: string) => {
-    setState((s) => ({
-      ...s,
-      pets: s.pets.filter((p) => p.id !== id),
-      activePetId: s.activePetId === id ? (s.pets.filter(p => p.id !== id)[0]?.id ?? null) : s.activePetId,
-      feedingLog: s.feedingLog.filter((f) => f.petId !== id),
-      waterLogs: s.waterLogs.filter((w) => w.petId !== id),
-      weightLogs: s.weightLogs.filter((w) => w.petId !== id),
-      tasks: s.tasks.filter((t) => t.petId !== id),
-    }))
-
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.deletePet(id).catch(() => {})
-    }
-    api.deletePet(id).catch(() => {})
-  }, [userId])
+      if (isCloudUser) {
+        supabaseDb.deletePet(id).catch(() => {})
+      } else {
+        api.deletePet(id).catch(() => {})
+      }
+    },
+    [isCloudUser],
+  )
 
   const setActivePet = useCallback((id: string) => {
     setState((s) => ({ ...s, activePetId: id }))
@@ -404,16 +460,12 @@ function AppProviderInner({
 
   // ── Feeding actions ──
   const logFeeding = useCallback(
-    (
-      data: Omit<FeedingEntry, 'id' | 'timestamp' | 'calories' | 'protein' | 'fat' | 'fiber'> & {
-        calories?: number
-        protein?: number
-        fat?: number
-        fiber?: number
-      },
-    ) => {
-      const food = getFoodById(data.foodId)
-      // Convert portion to grams if needed
+    (data: LogFeedingInput) => {
+      const food =
+        getFoodById(data.foodId) ||
+        state.customFoods.find((f) => f.id === data.foodId) ||
+        verifiedCloudFoods.find((f) => f.id === data.foodId)
+
       let portionGrams = data.portion
       if (data.unit === 'scoop') portionGrams = data.portion * 30
       else if (data.unit === 'can') portionGrams = data.portion * (food?.servingSize ?? 100)
@@ -424,6 +476,8 @@ function AppProviderInner({
       const entry: FeedingEntry = {
         ...data,
         id: generateId(),
+        brand: data.brand ?? food?.brand,
+        portionAmount: data.portion,
         calories:
           data.calories ?? (food ? caloriesFromPortion(food.caloriesPer100g, portionGrams) : 0),
         protein: data.protein ?? (food ? Math.round((food.protein * portionGrams) / 100) : 0),
@@ -437,8 +491,8 @@ function AppProviderInner({
         feedingLog: [entry, ...s.feedingLog],
       }))
 
-      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-        supabaseDb.addFeeding(userId, entry).then((saved) => {
+      if (isCloudUser && userId) {
+        supabaseDb.addFeeding(userId, entry, portionGrams).then((saved) => {
           if (saved) {
             setState((s) => ({
               ...s,
@@ -446,26 +500,30 @@ function AppProviderInner({
             }))
           }
         }).catch(() => {})
+      } else {
+        api.logFeeding(entry).catch(() => {})
       }
-
-      api.logFeeding(entry).catch(() => {})
     },
-    [userId],
+    [state.customFoods, verifiedCloudFoods, isCloudUser, userId],
   )
 
-  const undoFeeding = useCallback((id: string) => {
-    setState((s) => ({
-      ...s,
-      feedingLog: s.feedingLog.map((f) =>
-        f.id === id ? { ...f, undone: true } : f,
-      ),
-    }))
+  const undoFeeding = useCallback(
+    (id: string) => {
+      setState((s) => ({
+        ...s,
+        feedingLog: s.feedingLog.map((f) =>
+          f.id === id ? { ...f, undone: true } : f,
+        ),
+      }))
 
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.deleteFeeding(id).catch(() => {})
-    }
-    api.undoFeeding(id).catch(() => {})
-  }, [userId])
+      if (isCloudUser) {
+        supabaseDb.updateFeeding(id, { undone: true }).catch(() => {})
+      } else {
+        api.undoFeeding(id).catch(() => {})
+      }
+    },
+    [isCloudUser],
+  )
 
   const getTodayFeedings = useCallback(
     (petId: string) =>
@@ -482,26 +540,36 @@ function AppProviderInner({
   )
 
   // ── Water actions ──
-  const logWater = useCallback((petId: string, amount: number) => {
-    const entry = { id: generateId(), petId, amount, timestamp: new Date().toISOString() }
-    setState((s) => ({
-      ...s,
-      waterLogs: [entry, ...s.waterLogs],
-    }))
+  const logWater = useCallback(
+    (petId: string, amount: number, loggedBy?: string) => {
+      const actor = loggedBy?.trim() || userFullName || 'Me'
+      const entry: WaterLog = {
+        id: generateId(),
+        petId,
+        amount,
+        loggedBy: actor,
+        timestamp: new Date().toISOString(),
+      }
+      setState((s) => ({
+        ...s,
+        waterLogs: [entry, ...s.waterLogs],
+      }))
 
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.addHydrationLog(userId, petId, amount).then((saved) => {
-        if (saved) {
-          setState((s) => ({
-            ...s,
-            waterLogs: s.waterLogs.map((w) => (w.id === entry.id ? saved : w)),
-          }))
-        }
-      }).catch(() => {})
-    }
-
-    api.logWater(petId, amount).catch(() => {})
-  }, [userId])
+      if (isCloudUser && userId) {
+        supabaseDb.addHydrationLog(userId, petId, amount, actor).then((saved) => {
+          if (saved) {
+            setState((s) => ({
+              ...s,
+              waterLogs: s.waterLogs.map((w) => (w.id === entry.id ? saved : w)),
+            }))
+          }
+        }).catch(() => {})
+      } else {
+        api.logWater(petId, amount).catch(() => {})
+      }
+    },
+    [isCloudUser, userId, userFullName],
+  )
 
   const getTodayWater = useCallback(
     (petId: string) =>
@@ -511,17 +579,55 @@ function AppProviderInner({
     [state.waterLogs],
   )
 
+  const getHydrationTrend7Days = useCallback(
+    (petId: string): DailyHydrationPoint[] => {
+      const pet = state.pets.find((p) => p.id === petId)
+      const goalMl = pet ? pet.waterGoal || calculateWaterGoal(pet.weight) : 500
+      const weekdayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+      const totalsByDate = new Map<string, number>()
+      for (const log of state.waterLogs) {
+        if (log.petId !== petId) continue
+        const key = toLocalDateKey(log.timestamp)
+        if (!key) continue
+        totalsByDate.set(key, (totalsByDate.get(key) || 0) + log.amount)
+      }
+
+      const points: DailyHydrationPoint[] = []
+      const today = new Date()
+      for (let offset = 6; offset >= 0; offset--) {
+        const d = new Date(today)
+        d.setDate(today.getDate() - offset)
+        const dateKey = toLocalDateKey(d)
+        points.push({
+          dateKey,
+          label: offset === 0 ? 'Today' : weekdayLabels[d.getDay()],
+          amountMl: totalsByDate.get(dateKey) || 0,
+          goalMl,
+        })
+      }
+      return points
+    },
+    [state.pets, state.waterLogs],
+  )
+
   // ── Weight actions ──
   const logWeight = useCallback(
     (petId: string, weight: number, notes?: string, date?: string) => {
       const logDate = date || new Date().toISOString()
-      const newLog = {
+      const newLog: WeightLog = {
         id: generateId(),
         petId,
         weight,
         date: logDate,
         notes,
       }
+
+      const targetPet = state.pets.find((p) => p.id === petId)
+      const nextCalories = targetPet
+        ? calculateDailyCalories(weight, targetPet.species, targetPet.lifeStage, targetPet.neutered)
+        : undefined
+      const nextWaterGoal = calculateWaterGoal(weight)
 
       setState((s) => ({
         ...s,
@@ -536,13 +642,13 @@ function AppProviderInner({
               p.lifeStage,
               p.neutered,
             ),
-            waterGoal: calculateWaterGoal(weight),
+            waterGoal: nextWaterGoal,
           }
         }),
         weightLogs: [newLog, ...s.weightLogs],
       }))
 
-      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+      if (isCloudUser && userId) {
         supabaseDb.addWeightLog(userId, petId, weight, notes, logDate).then((saved) => {
           if (saved) {
             setState((s) => ({
@@ -551,23 +657,36 @@ function AppProviderInner({
             }))
           }
         }).catch(() => {})
-      }
 
-      api.logWeight(petId, weight, notes, logDate).catch(() => {})
+        if (targetPet) {
+          supabaseDb
+            .updatePet(petId, {
+              weight,
+              dailyCalorieTarget: nextCalories,
+              waterGoal: nextWaterGoal,
+            })
+            .catch(() => {})
+        }
+      } else {
+        api.logWeight(petId, weight, notes, logDate).catch(() => {})
+      }
     },
-    [userId],
+    [state.pets, isCloudUser, userId],
   )
 
-  const removeWeightLog = useCallback((id: string) => {
-    setState((s) => ({
-      ...s,
-      weightLogs: s.weightLogs.filter((w) => w.id !== id),
-    }))
+  const removeWeightLog = useCallback(
+    (id: string) => {
+      setState((s) => ({
+        ...s,
+        weightLogs: s.weightLogs.filter((w) => w.id !== id),
+      }))
 
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.removeWeightLog(id).catch(() => {})
-    }
-  }, [userId])
+      if (isCloudUser) {
+        supabaseDb.removeWeightLog(id).catch(() => {})
+      }
+    },
+    [isCloudUser],
+  )
 
   const getWeightHistory = useCallback(
     (petId: string) =>
@@ -591,7 +710,7 @@ function AppProviderInner({
         tasks: [task, ...s.tasks],
       }))
 
-      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+      if (isCloudUser && userId) {
         supabaseDb.addCareTask(userId, task).then((saved) => {
           if (saved) {
             setState((s) => ({
@@ -600,68 +719,81 @@ function AppProviderInner({
             }))
           }
         }).catch(() => {})
+      } else {
+        api.createTask(task).catch(() => {})
       }
-
-      api.createTask(task).catch(() => {})
     },
-    [userId],
+    [isCloudUser, userId],
   )
 
-  const updateTask = useCallback((id: string, updates: Partial<ScheduleTask>) => {
-    setState((s) => ({
-      ...s,
-      tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...updates } : t)),
-    }))
+  const updateTask = useCallback(
+    (id: string, updates: Partial<ScheduleTask>) => {
+      setState((s) => ({
+        ...s,
+        tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...updates } : t)),
+      }))
 
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.updateCareTask(id, updates).catch(() => {})
-    }
-  }, [userId])
+      if (isCloudUser) {
+        supabaseDb.updateCareTask(id, updates).catch(() => {})
+      }
+    },
+    [isCloudUser],
+  )
 
-  const completeTask = useCallback((id: string, completedBy?: string) => {
-    setState((s) => ({
-      ...s,
-      tasks: s.tasks.map((t) =>
-        t.id === id
-          ? {
-              ...t,
-              completed: true,
-              completedBy: completedBy ?? 'Me',
-              completedAt: new Date().toISOString(),
-            }
-          : t,
-      ),
-    }))
+  const completeTask = useCallback(
+    (id: string, completedBy?: string) => {
+      const actor = completedBy ?? userFullName ?? 'Me'
+      setState((s) => ({
+        ...s,
+        tasks: s.tasks.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                completed: true,
+                completedBy: actor,
+                completedAt: new Date().toISOString(),
+              }
+            : t,
+        ),
+      }))
 
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.updateCareTask(id, { completed: true, completedBy: completedBy ?? 'Me' }).catch(() => {})
-    }
+      if (isCloudUser) {
+        supabaseDb.updateCareTask(id, { completed: true, completedBy: actor }).catch(() => {})
+      } else {
+        api.completeTask(id, actor).catch(() => {})
+      }
+    },
+    [isCloudUser, userFullName],
+  )
 
-    api.completeTask(id, completedBy).catch(() => {})
-  }, [userId])
+  const snoozeTask = useCallback(
+    (id: string, until: string) => {
+      setState((s) => ({
+        ...s,
+        tasks: s.tasks.map((t) =>
+          t.id === id ? { ...t, snoozedUntil: until } : t,
+        ),
+      }))
 
-  const snoozeTask = useCallback((id: string, until: string) => {
-    setState((s) => ({
-      ...s,
-      tasks: s.tasks.map((t) =>
-        t.id === id ? { ...t, snoozedUntil: until } : t,
-      ),
-    }))
+      if (isCloudUser) {
+        supabaseDb.updateCareTask(id, { snoozedUntil: until }).catch(() => {})
+      }
+    },
+    [isCloudUser],
+  )
 
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.updateCareTask(id, { snoozedUntil: until }).catch(() => {})
-    }
-  }, [userId])
+  const removeTask = useCallback(
+    (id: string) => {
+      setState((s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== id) }))
 
-  const removeTask = useCallback((id: string) => {
-    setState((s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== id) }))
-
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.deleteCareTask(id).catch(() => {})
-    }
-
-    api.deleteTask(id).catch(() => {})
-  }, [userId])
+      if (isCloudUser) {
+        supabaseDb.deleteCareTask(id).catch(() => {})
+      } else {
+        api.deleteTask(id).catch(() => {})
+      }
+    },
+    [isCloudUser],
+  )
 
   const getPendingTasks = useCallback(
     (petId: string) =>
@@ -675,46 +807,68 @@ function AppProviderInner({
   )
 
   // ── Household actions ──
-  const addMember = useCallback((name: string) => {
-    const colors = ['#44632f', '#164040', '#b5432f', '#8b6914', '#6b21a8', '#0e7490']
-    const memberColor = colors[state.household.length % colors.length]
-    const tempMember = {
-      id: generateId(),
-      name,
-      color: memberColor,
-      isOwner: false,
-    }
+  const addMember = useCallback(
+    (
+      name: string,
+      options?: {
+        role?: HouseholdMember['role']
+        email?: string
+        status?: HouseholdMember['status']
+        avatarUrl?: string
+      },
+    ) => {
+      const colors = ['#44632f', '#164040', '#b5432f', '#8b6914', '#6b21a8', '#0e7490']
+      const memberColor = colors[state.household.length % colors.length]
+      const tempMember: HouseholdMember = {
+        id: generateId(),
+        name,
+        color: memberColor,
+        isOwner: false,
+        role: options?.role || 'caregiver',
+        email: options?.email,
+        status: options?.status || 'active',
+        avatarUrl: options?.avatarUrl,
+      }
 
-    setState((s) => ({
-      ...s,
-      household: [...s.household, tempMember],
-    }))
+      setState((s) => ({
+        ...s,
+        household: [...s.household, tempMember],
+      }))
 
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.addHouseholdMember(userId, name, memberColor, false).then((created) => {
-        if (created) {
-          setState((s) => ({
-            ...s,
-            household: s.household.map((h) => (h.id === tempMember.id ? created : h)),
-          }))
-        }
-      }).catch(() => {})
-    }
+      if (isCloudUser && userId) {
+        supabaseDb
+          .addHouseholdMember(userId, name, memberColor, false, options)
+          .then((created) => {
+            if (created) {
+              setState((s) => ({
+                ...s,
+                household: s.household.map((h) => (h.id === tempMember.id ? created : h)),
+              }))
+            }
+          })
+          .catch(() => {})
+      } else {
+        api.addHouseholdMember(name).catch(() => {})
+      }
+    },
+    [state.household.length, isCloudUser, userId],
+  )
 
-    api.addHouseholdMember(name).catch(() => {})
-  }, [state.household.length, userId])
+  const removeMember = useCallback(
+    (id: string) => {
+      setState((s) => ({
+        ...s,
+        household: s.household.filter((m) => m.id !== id || m.isOwner),
+      }))
 
-  const removeMember = useCallback((id: string) => {
-    setState((s) => ({
-      ...s,
-      household: s.household.filter((m) => m.id !== id || m.isOwner),
-    }))
-
-    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
-      supabaseDb.removeHouseholdMember(id).catch(() => {})
-    }
-    api.deleteHouseholdMember(id).catch(() => {})
-  }, [userId])
+      if (isCloudUser) {
+        supabaseDb.removeHouseholdMember(id).catch(() => {})
+      } else {
+        api.deleteHouseholdMember(id).catch(() => {})
+      }
+    },
+    [isCloudUser],
+  )
 
   // ── Custom food actions ──
   const addCustomFood = useCallback(
@@ -731,7 +885,7 @@ function AppProviderInner({
         customFoods: [...s.customFoods, customFoodItem],
       }))
 
-      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+      if (isCloudUser && userId) {
         supabaseDb.addCustomFood(userId, food).then((saved) => {
           if (saved) {
             setState((s) => ({
@@ -740,10 +894,25 @@ function AppProviderInner({
             }))
           }
         }).catch(() => {})
+      } else {
+        api.addCustomFood(customFoodItem as unknown as Record<string, unknown>).catch(() => {})
       }
-      api.addCustomFood(customFoodItem as unknown as Record<string, unknown>).catch(() => {})
     },
-    [userId],
+    [isCloudUser, userId],
+  )
+
+  const updateCustomFood = useCallback(
+    (id: string, updates: Partial<FoodItem>) => {
+      setState((s) => ({
+        ...s,
+        customFoods: s.customFoods.map((f) => (f.id === id ? { ...f, ...updates } : f)),
+      }))
+
+      if (isCloudUser) {
+        supabaseDb.updateCustomFood(id, updates).catch(() => {})
+      }
+    },
+    [isCloudUser],
   )
 
   const removeCustomFood = useCallback(
@@ -753,17 +922,92 @@ function AppProviderInner({
         customFoods: s.customFoods.filter((f) => f.id !== id),
       }))
 
-      if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+      if (isCloudUser) {
         supabaseDb.deleteCustomFood(id).catch(() => {})
+      } else {
+        api.deleteCustomFood(id).catch(() => {})
       }
-      api.deleteCustomFood(id).catch(() => {})
     },
-    [userId],
+    [isCloudUser],
   )
 
   const getAllFoods = useCallback((): FoodItem[] => {
-    return [...builtinFoods, ...state.customFoods]
-  }, [state.customFoods])
+    const seenKeys = new Set(
+      builtinFoods.map((f) => `${f.brand.toLowerCase()}::${f.name.toLowerCase()}`),
+    )
+    const uniqueVerified = verifiedCloudFoods.filter(
+      (f) => !seenKeys.has(`${f.brand.toLowerCase()}::${f.name.toLowerCase()}`),
+    )
+    return [...builtinFoods, ...uniqueVerified, ...state.customFoods]
+  }, [verifiedCloudFoods, state.customFoods])
+
+  // ── Live Activity Ticker selector ──
+  const getRecentActivity = useCallback(
+    (petId?: string, limit = 15): ActivityTickerItem[] => {
+      const petNameById = new Map(state.pets.map((p) => [p.id, p.name]))
+      const fallbackActor = userFullName || 'Owner'
+      const items: ActivityTickerItem[] = []
+
+      for (const f of state.feedingLog) {
+        if (f.undone) continue
+        if (petId && f.petId !== petId) continue
+        items.push({
+          id: `meal-${f.id}`,
+          petId: f.petId,
+          petName: petNameById.get(f.petId) || 'Pet',
+          kind: 'meal',
+          summary: `${f.foodName} (${f.portion}${f.unit}, ${f.calories} kcal)`,
+          actor: f.fedBy || fallbackActor,
+          timestamp: f.timestamp,
+        })
+      }
+
+      for (const w of state.waterLogs) {
+        if (petId && w.petId !== petId) continue
+        items.push({
+          id: `water-${w.id}`,
+          petId: w.petId,
+          petName: petNameById.get(w.petId) || 'Pet',
+          kind: 'water',
+          summary: `Logged ${w.amount}ml water`,
+          actor: w.loggedBy || fallbackActor,
+          timestamp: w.timestamp,
+        })
+      }
+
+      for (const wl of state.weightLogs) {
+        if (petId && wl.petId !== petId) continue
+        items.push({
+          id: `weight-${wl.id}`,
+          petId: wl.petId,
+          petName: petNameById.get(wl.petId) || 'Pet',
+          kind: 'weight',
+          summary: `Weighed ${wl.weight} kg`,
+          actor: fallbackActor,
+          timestamp: wl.date,
+        })
+      }
+
+      for (const t of state.tasks) {
+        if (!t.completed || !t.completedAt) continue
+        if (petId && t.petId !== petId) continue
+        items.push({
+          id: `task-${t.id}`,
+          petId: t.petId,
+          petName: petNameById.get(t.petId) || 'Pet',
+          kind: 'task',
+          summary: `Completed ${t.title}`,
+          actor: t.completedBy || fallbackActor,
+          timestamp: t.completedAt,
+        })
+      }
+
+      return items
+        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+        .slice(0, limit)
+    },
+    [state.pets, state.feedingLog, state.waterLogs, state.weightLogs, state.tasks, userFullName],
+  )
 
   return (
     <AppContext.Provider
@@ -775,11 +1019,13 @@ function AppProviderInner({
         removePet,
         setActivePet,
         logFeeding,
+        logMeal: logFeeding,
         undoFeeding,
         getTodayFeedings,
         getTodayCalories,
         logWater,
         getTodayWater,
+        getHydrationTrend7Days,
         logWeight,
         removeWeightLog,
         getWeightHistory,
@@ -792,8 +1038,10 @@ function AppProviderInner({
         addMember,
         removeMember,
         addCustomFood,
+        updateCustomFood,
         removeCustomFood,
         getAllFoods,
+        getRecentActivity,
       }}
     >
       {children}

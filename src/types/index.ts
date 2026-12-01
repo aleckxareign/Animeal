@@ -66,7 +66,9 @@ export type FeedingEntry = {
   petId: string
   foodId: string
   foodName: string
+  brand?: string
   portion: number
+  portionAmount?: number
   unit: PortionUnit
   calories: number
   protein: number
@@ -82,7 +84,25 @@ export type WaterLog = {
   id: string
   petId: string
   amount: number
+  loggedBy?: string
   timestamp: string
+}
+
+export type ActivityTickerItem = {
+  id: string
+  petId: string
+  petName: string
+  kind: 'meal' | 'water' | 'weight' | 'task'
+  summary: string
+  actor: string
+  timestamp: string
+}
+
+export type DailyHydrationPoint = {
+  dateKey: string // YYYY-MM-DD
+  label: string   // e.g. 'Mon'
+  amountMl: number
+  goalMl: number
 }
 
 export type WeightLog = {

@@ -58,12 +58,16 @@ export const supabaseDb = {
     }
   },
 
-  async createPet(userId: string, pet: Omit<Pet, 'id' | 'createdAt'>): Promise<Pet | null> {
+  async createPet(
+    userId: string,
+    pet: Omit<Pet, 'id' | 'createdAt'> & { id?: string }
+  ): Promise<Pet | null> {
     if (!isSupabaseConfigured || !userId) return null
     try {
       const { data, error } = await supabase
         .from('pets')
         .insert({
+          ...(pet.id ? { id: pet.id } : {}),
           user_id: userId,
           name: pet.name.trim(),
           species: pet.species,
@@ -185,7 +189,9 @@ export const supabaseDb = {
         petId: row.pet_id,
         foodId: row.food_id || '',
         foodName: row.food_name,
-        portion: Number(row.portion_g),
+        brand: row.brand || undefined,
+        portion: Number(row.portion_amount ?? row.portion_g),
+        portionAmount: row.portion_amount != null ? Number(row.portion_amount) : undefined,
         unit: (row.portion_unit || 'g') as PortionUnit,
         calories: Number(row.calories_consumed),
         protein: Number(row.protein_g || 0),
@@ -226,7 +232,9 @@ export const supabaseDb = {
         petId: row.pet_id,
         foodId: row.food_id || '',
         foodName: row.food_name,
-        portion: Number(row.portion_g),
+        brand: row.brand || undefined,
+        portion: Number(row.portion_amount ?? row.portion_g),
+        portionAmount: row.portion_amount != null ? Number(row.portion_amount) : undefined,
         unit: (row.portion_unit || 'g') as PortionUnit,
         calories: Number(row.calories_consumed),
         protein: Number(row.protein_g || 0),
@@ -244,7 +252,8 @@ export const supabaseDb = {
 
   async addFeeding(
     userId: string,
-    entry: Omit<FeedingEntry, 'id' | 'timestamp'> & { timestamp?: string }
+    entry: Omit<FeedingEntry, 'id' | 'timestamp'> & { timestamp?: string },
+    portionGrams?: number
   ): Promise<FeedingEntry | null> {
     if (!isSupabaseConfigured || !userId) return null
     try {
@@ -255,8 +264,9 @@ export const supabaseDb = {
           pet_id: entry.petId,
           food_id: entry.foodId,
           food_name: entry.foodName,
-          brand: entry.foodName,
-          portion_g: Math.max(0, entry.portion),
+          brand: entry.brand || entry.foodName,
+          portion_g: Math.max(0, portionGrams ?? entry.portion),
+          portion_amount: Math.max(0, entry.portion),
           portion_unit: entry.unit || 'g',
           calories_consumed: Math.max(0, entry.calories),
           protein_g: Math.max(0, entry.protein || 0),
@@ -276,13 +286,16 @@ export const supabaseDb = {
         petId: data.pet_id,
         foodId: data.food_id || '',
         foodName: data.food_name,
-        portion: Number(data.portion_g),
+        brand: data.brand || undefined,
+        portion: Number(data.portion_amount ?? data.portion_g),
+        portionAmount: data.portion_amount != null ? Number(data.portion_amount) : undefined,
         unit: (data.portion_unit || 'g') as PortionUnit,
         calories: Number(data.calories_consumed),
         protein: Number(data.protein_g || 0),
         fat: Number(data.fat_g || 0),
         fiber: Number(data.fiber_g || 0),
         fedBy: data.fed_by_name,
+        undone: Boolean(data.undone),
         timestamp: data.fed_at,
       }
     } catch (err) {
@@ -503,6 +516,7 @@ export const supabaseDb = {
         id: row.id,
         petId: row.pet_id,
         amount: Number(row.amount_ml),
+        loggedBy: row.logged_by_name || 'Owner',
         timestamp: row.logged_at,
       }))
     } catch (err) {
@@ -514,7 +528,8 @@ export const supabaseDb = {
   async addHydrationLog(
     userId: string,
     petId: string,
-    amount: number
+    amount: number,
+    loggedBy = 'Owner'
   ): Promise<WaterLog | null> {
     if (!isSupabaseConfigured || !userId) return null
     try {
@@ -524,6 +539,7 @@ export const supabaseDb = {
           user_id: userId,
           pet_id: petId,
           amount_ml: Math.max(0, amount),
+          logged_by_name: loggedBy.trim() || 'Owner',
           logged_at: new Date().toISOString(),
         })
         .select()
@@ -536,11 +552,24 @@ export const supabaseDb = {
         id: data.id,
         petId: data.pet_id,
         amount: Number(data.amount_ml),
+        loggedBy: data.logged_by_name || loggedBy,
         timestamp: data.logged_at,
       }
     } catch (err) {
       console.error('Failed to save hydration log in Supabase:', err)
       return null
+    }
+  },
+
+  async deleteHydrationLog(id: string): Promise<boolean> {
+    if (!isSupabaseConfigured || !id) return false
+    try {
+      const { error } = await supabase.from('hydration_logs').delete().eq('id', id)
+      if (error) throw error
+      return true
+    } catch (err) {
+      console.error('Failed to delete hydration log from Supabase:', err)
+      return false
     }
   },
 
@@ -662,6 +691,7 @@ export const supabaseDb = {
         completedBy: row.completed_by || undefined,
         completedAt: row.completed_at || undefined,
         snoozedUntil: row.snoozed_until || undefined,
+        assignedTo: row.assigned_to || undefined,
         createdAt: row.created_at,
       }))
     } catch (err) {
@@ -687,6 +717,7 @@ export const supabaseDb = {
           frequency: task.frequency || 'once',
           time: task.time || '09:00',
           due_date: task.dueDate,
+          assigned_to: task.assignedTo || null,
           completed: false,
         })
         .select()
@@ -704,6 +735,7 @@ export const supabaseDb = {
         frequency: data.frequency,
         time: data.time,
         dueDate: data.due_date,
+        assignedTo: data.assigned_to || undefined,
         completed: false,
         createdAt: data.created_at,
       }
@@ -729,6 +761,10 @@ export const supabaseDb = {
       if (updates.dueDate !== undefined) payload.due_date = updates.dueDate
       if (updates.title !== undefined) payload.title = updates.title.trim()
       if (updates.notes !== undefined) payload.notes = updates.notes ? updates.notes.trim() : null
+      if (updates.type !== undefined) payload.task_type = updates.type
+      if (updates.frequency !== undefined) payload.frequency = updates.frequency
+      if (updates.time !== undefined) payload.time = updates.time
+      if (updates.assignedTo !== undefined) payload.assigned_to = updates.assignedTo || null
       payload.updated_at = new Date().toISOString()
 
       const { error } = await supabase.from('care_tasks').update(payload).eq('id', taskId)
@@ -788,7 +824,13 @@ export const supabaseDb = {
     userId: string,
     name: string,
     color = '#44632f',
-    isOwner = false
+    isOwner = false,
+    options?: {
+      role?: HouseholdMember['role']
+      email?: string
+      status?: HouseholdMember['status']
+      avatarUrl?: string
+    }
   ): Promise<HouseholdMember | null> {
     if (!isSupabaseConfigured || !userId) return null
     try {
@@ -799,6 +841,10 @@ export const supabaseDb = {
           name: name.trim(),
           color,
           is_owner: isOwner,
+          role: options?.role || (isOwner ? 'owner' : 'caregiver'),
+          email: options?.email || null,
+          status: options?.status || 'active',
+          avatar_url: options?.avatarUrl || null,
         })
         .select()
         .single()
@@ -811,6 +857,10 @@ export const supabaseDb = {
         name: data.name,
         color: data.color,
         isOwner: data.is_owner,
+        role: data.role || 'caregiver',
+        email: data.email || undefined,
+        status: data.status || 'active',
+        avatarUrl: data.avatar_url || undefined,
       }
     } catch (err) {
       console.error('Failed to add household member in Supabase:', err)
@@ -828,6 +878,10 @@ export const supabaseDb = {
       if (updates.name !== undefined) payload.name = updates.name.trim()
       if (updates.color !== undefined) payload.color = updates.color
       if (updates.isOwner !== undefined) payload.is_owner = updates.isOwner
+      if (updates.role !== undefined) payload.role = updates.role
+      if (updates.email !== undefined) payload.email = updates.email || null
+      if (updates.status !== undefined) payload.status = updates.status
+      if (updates.avatarUrl !== undefined) payload.avatar_url = updates.avatarUrl || null
       payload.updated_at = new Date().toISOString()
 
       const { error } = await supabase.from('household_members').update(payload).eq('id', id)
@@ -890,7 +944,7 @@ export const supabaseDb = {
           messages,
           updated_at: new Date().toISOString(),
         },
-        { onConflict: 'user_id' }
+        { onConflict: 'user_id,pet_id' }
       )
       if (error) throw error
       return true

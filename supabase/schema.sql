@@ -210,8 +210,12 @@ CREATE TABLE IF NOT EXISTS public.hydration_logs (
   pet_id UUID NOT NULL REFERENCES public.pets(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   amount_ml NUMERIC(6, 2) NOT NULL CHECK (amount_ml >= 0),
+  logged_by_name TEXT DEFAULT 'Owner',
   logged_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE public.hydration_logs
+  ADD COLUMN IF NOT EXISTS logged_by_name TEXT DEFAULT 'Owner';
 
 -- ──────────────────────────────────────────────────────────────────────────────
 -- 9. WEIGHT LOGS
@@ -331,6 +335,7 @@ CREATE INDEX IF NOT EXISTS idx_care_tasks_user_due ON public.care_tasks(user_id,
 CREATE INDEX IF NOT EXISTS idx_care_tasks_pet_completed ON public.care_tasks(pet_id, completed);
 
 CREATE INDEX IF NOT EXISTS idx_hydration_logs_pet_time ON public.hydration_logs(pet_id, logged_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hydration_logs_user_pet_time ON public.hydration_logs(user_id, pet_id, logged_at DESC);
 CREATE INDEX IF NOT EXISTS idx_weight_logs_pet_time ON public.weight_logs(pet_id, logged_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_household_user_id ON public.household_members(user_id, created_at ASC);
