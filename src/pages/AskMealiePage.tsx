@@ -6,15 +6,15 @@ import { useToast } from '../context/ToastContext'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { supabaseDb } from '../services/supabase-db'
 import ChatHeader from '../components/ask-mealie/ChatHeader'
-import VeterinaryDisclaimerBanner from '../components/ask-mealie/VeterinaryDisclaimerBanner'
 import MessageBubble from '../components/ask-mealie/MessageBubble'
 import type { ExtendedChatMessage } from '../components/ask-mealie/MessageBubble'
 import TypingIndicator from '../components/ask-mealie/TypingIndicator'
-import QuickChips from '../components/ask-mealie/QuickChips'
 import ChatInput from '../components/ask-mealie/ChatInput'
+import type { ChatImageAttachment } from '../components/ask-mealie/ChatInput'
 import { generateMealieAnswer } from '../components/ask-mealie/mealie-assistant'
 import { api } from '../services/api'
-import type { ChatAction, Pet } from '../types'
+import type { MealieDailyContext } from '../services/api'
+import type { ChatAction, FeedingEntry, Pet } from '../types'
 import { generateId, loadFromStorage, saveToStorage } from '../utils/storage'
 
 const STORAGE_KEY_PREFIX = 'animeal_ask_mealie_chat_v2_'
@@ -28,41 +28,76 @@ function getInitialGreeting(pet: Pet | null): ExtendedChatMessage {
     return {
       id: 'welcome-message',
       role: 'mealie',
-      content: `Hello! I'm **Mealie**, your AI Pet Nutrition & Care Assistant! 🐾\n\nI'm ready to assist with advice personalized for **${pet.name}** (${pet.avatarEmoji || (pet.species === 'cat' ? '🐱' : '🐕')} ${pet.breed || pet.species}, ${pet.weight} kg, ${pet.lifeStage})!\n\nYou can ask me in **English or Taglish** about:\n• Toxic vs. safe foods (e.g., "Pwede ba ang bawang o sibuyas?")\n• Daily portion & calorie calculations\n• Common symptoms (vomiting, diarrhea, lethargy)\n• Affordable pet diet recommendations\n\nHow can I help you and ${pet.name} today?`,
+      content: `Kumusta! I'm **Mealie**, ready to help with personalized nutrition & care advice for **${pet.name}** (${pet.breed || pet.species}, ${pet.weight} kg, ${pet.lifeStage}).\n\nAsk me in **English or Taglish**, speak using the microphone, or attach a food label photo to check safety and portions.`,
       timestamp: new Date().toISOString(),
       severity: 'info',
-      actions: [
-        { label: '🍫 Is chocolate safe for dogs?', type: 'chip', value: 'Is chocolate safe for dogs?' },
-        { label: '🍲 How much should I feed?', type: 'chip', value: 'How much food should I feed my pet?' },
-        { label: '💧 Daily water goal?', type: 'chip', value: 'How much water does my pet need?' },
-        { label: '🏥 Find Nearby Vets', type: 'link', value: '/#nearby-vets' },
-      ],
+      actions: [],
     }
   }
 
   return {
     id: 'welcome-message',
     role: 'mealie',
-    content: `Hello! I'm **Mealie**, your AI Pet Nutrition & Care Assistant! 🐾\n\nI'm here to answer your questions in **English & Taglish** about pet diets, ingredients, portions, and everyday wellness.\n\nTry clicking one of the suggested questions below, or ask me anything!`,
+    content: `Kumusta! I'm **Mealie**, your AI Pet Nutrition & Care Assistant.\n\nAsk me anything in **English or Taglish** about pet diets, toxic vs. safe human foods, portion sizing, or label photos.`,
     timestamp: new Date().toISOString(),
     severity: 'info',
-    actions: [
-      { label: '🍫 Is chocolate safe for dogs?', type: 'chip', value: 'Is chocolate safe for dogs?' },
-      { label: '🍗 Can dogs eat human food?', type: 'chip', value: 'Can dogs eat human food?' },
-      { label: '🏥 When to see a vet?', type: 'chip', value: 'Kailan dapat dalhin sa vet?' },
-      { label: '🍲 View Food Library', type: 'link', value: '/food-library' },
-    ],
+    actions: [],
   }
 }
 
+function stripMarkdownForSpeech(content: string): string {
+  return content
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/\*(.*?)\*/g, '$1')
+    .replace(/[`~]/g, '')
+    .replace(/^[\s]*[-•*]\s+/gm, '')
+    .replace(/[\u{1F300}-\u{1FAFF}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export default function AskMealiePage() {
-  const { pets, activePet, setActivePet } = useApp()
+  const { pets, activePet, setActivePet, getTodayCalories, getTodayWater, getTodayFeedings } =
+    useApp()
+  const threadKey = activePet?.id ?? (pets.length === 0 ? 'no-pet' : 'default')
+
+  return (
+    <AskMealieInner
+      key={threadKey}
+      pets={pets}
+      activePet={activePet}
+      setActivePet={setActivePet}
+      getTodayCalories={getTodayCalories}
+      getTodayWater={getTodayWater}
+      getTodayFeedings={getTodayFeedings}
+    />
+  )
+}
+
+function AskMealieInner({
+  pets,
+  activePet,
+  setActivePet,
+  getTodayCalories,
+  getTodayWater,
+  getTodayFeedings,
+}: {
+  pets: Pet[]
+  activePet: Pet | null
+  setActivePet: (id: string) => void
+  getTodayCalories: (petId: string) => number
+  getTodayWater: (petId: string) => number
+  getTodayFeedings: (petId: string) => FeedingEntry[]
+}) {
   const { user } = useAuth()
+  const userId = user?.id ?? null
+  const activePetId = activePet?.id ?? null
   const { addToast } = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [messages, setMessages] = useState<ExtendedChatMessage[]>(() => {
-    const key = getChatStorageKey(activePet?.id)
+    const key = getChatStorageKey(activePetId)
     const saved = loadFromStorage<ExtendedChatMessage[] | null>(key, null)
     if (saved && Array.isArray(saved) && saved.length > 0) {
       return saved
@@ -71,72 +106,70 @@ export default function AskMealiePage() {
   })
 
   const [isThinking, setIsThinking] = useState(false)
-  const [isStreaming, setIsStreaming] = useState(false)
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null)
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null)
+  const isStreaming = streamingMessageId !== null
+
   const messagesContainerRef = useRef<HTMLDivElement>(null)
   const latestMessageIdRef = useRef<string | null>(null)
   const isInitialLoadRef = useRef(true)
   const activeStreamAbortRef = useRef<AbortController | null>(null)
-  const prevPetIdRef = useRef<string | null | undefined>(activePet?.id ?? (pets.length === 0 ? 'no-pet' : null))
 
-  // Abort any in-flight chat stream on unmount
+  const canSpeak = typeof window !== 'undefined' && 'speechSynthesis' in window
+
+  const todayCalories = activePetId ? getTodayCalories(activePetId) : 0
+  const todayWaterMl = activePetId ? getTodayWater(activePetId) : 0
+
+  const dailySummary =
+    activePet && activePet.dailyCalorieTarget > 0
+      ? { todayCalories, targetCalories: activePet.dailyCalorieTarget }
+      : null
+
+  // Abort any in-flight chat stream & stop speech on unmount
   useEffect(() => {
     return () => {
       activeStreamAbortRef.current?.abort()
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel()
+      }
     }
   }, [])
 
-  // Switch chat history when active pet changes
-  useEffect(() => {
-    const threadKey = activePet?.id ?? (pets.length === 0 ? 'no-pet' : null)
-    if (threadKey === null) return
-    if (prevPetIdRef.current === threadKey) return
-
-    prevPetIdRef.current = threadKey
-    const key = getChatStorageKey(threadKey === 'no-pet' ? null : threadKey)
-    const saved = loadFromStorage<ExtendedChatMessage[] | null>(key, null)
-    if (saved && Array.isArray(saved) && saved.length > 0) {
-      setMessages(saved)
-    } else {
-      setMessages([getInitialGreeting(activePet)])
-    }
-    isInitialLoadRef.current = true
-  }, [activePet, pets.length])
-
   // Initial load from Supabase if available
   useEffect(() => {
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id') {
-      supabaseDb.getChatConversation(user.id, activePet?.id).then((cloudMessages) => {
-        if (cloudMessages && cloudMessages.length > 0) {
-          setMessages(cloudMessages as ExtendedChatMessage[])
-        }
-      }).catch(() => {})
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id') {
+      supabaseDb
+        .getChatConversation(userId, activePetId || undefined)
+        .then((cloudMessages) => {
+          if (cloudMessages && cloudMessages.length > 0) {
+            setMessages(cloudMessages as ExtendedChatMessage[])
+          }
+        })
+        .catch(() => {})
     }
-  }, [user?.id, activePet?.id])
+  }, [userId, activePetId])
 
   // Persist messages to LocalStorage & Supabase Cloud per active pet (skip mid-stream writes)
   useEffect(() => {
     if (isThinking) return
-    const threadKey = activePet?.id || 'no-pet'
-    const storageKey = getChatStorageKey(threadKey === 'no-pet' ? null : threadKey)
+    const storageKey = getChatStorageKey(activePetId)
     saveToStorage(storageKey, messages)
-    if (isSupabaseConfigured && user?.id && user.id !== 'demo-user-id' && messages.length > 1) {
-      supabaseDb.saveChatConversation(user.id, messages, activePet?.id).catch(() => {})
+    if (isSupabaseConfigured && userId && userId !== 'demo-user-id' && messages.length > 1) {
+      supabaseDb.saveChatConversation(userId, messages, activePetId || undefined).catch(() => {})
     }
-  }, [messages, isThinking, user?.id, activePet?.id])
+  }, [messages, isThinking, userId, activePetId])
 
-  // Smart container-only scroll management (prevents window jumping and ensures response is visible)
+  // Smart container-only scroll management
   useEffect(() => {
     const container = messagesContainerRef.current
     if (!container) return
 
-    // Initial load: instant scroll to bottom
     if (isInitialLoadRef.current) {
       container.scrollTop = container.scrollHeight
       isInitialLoadRef.current = false
       return
     }
 
-    // While thinking/streaming: keep the latest streamed text in view without animation jitter
     if (isThinking) {
       container.scrollTo({
         top: container.scrollHeight,
@@ -145,7 +178,6 @@ export default function AskMealiePage() {
       return
     }
 
-    // When an AI response arrives: scroll smoothly to the start of the new response so user doesn't scroll up!
     if (latestMessageIdRef.current) {
       const el = document.getElementById(`msg-${latestMessageIdRef.current}`)
       if (el) {
@@ -164,7 +196,6 @@ export default function AskMealiePage() {
     }
   }, [messages, isThinking, isStreaming])
 
-  // Handle switching pet: update context and show friendly toast
   const handleSelectPet = (petId: string) => {
     setActivePet(petId)
     const pet = pets.find((p) => p.id === petId)
@@ -173,34 +204,85 @@ export default function AskMealiePage() {
     }
   }
 
-  // Handle clearing chat (only for current pet thread)
   const handleClearChat = () => {
+    if (canSpeak) {
+      window.speechSynthesis.cancel()
+      setSpeakingMessageId(null)
+    }
     const freshGreeting = getInitialGreeting(activePet)
     setMessages([freshGreeting])
-    const threadKey = activePet?.id || 'no-pet'
-    const storageKey = getChatStorageKey(threadKey === 'no-pet' ? null : threadKey)
+    const storageKey = getChatStorageKey(activePetId)
     saveToStorage(storageKey, [freshGreeting])
-    addToast('Chat conversation cleared', 'info')
+    addToast('Started a fresh Mealie chat', 'info')
   }
 
-  // Handle sending a user message
+  const handleToggleSpeak = useCallback(
+    (msg: ExtendedChatMessage) => {
+      if (!canSpeak) return
+      const synth = window.speechSynthesis
+      synth.cancel()
+
+      if (speakingMessageId === msg.id) {
+        setSpeakingMessageId(null)
+        return
+      }
+
+      const spokenText = stripMarkdownForSpeech(msg.content)
+      if (!spokenText) {
+        setSpeakingMessageId(null)
+        return
+      }
+
+      const utterance = new SpeechSynthesisUtterance(spokenText)
+      const voices = synth.getVoices()
+      const preferredVoice =
+        voices.find((v) => v.lang.toLowerCase().startsWith('en-ph')) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('fil')) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('en-us')) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('en-gb')) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('en'))
+      if (preferredVoice) {
+        utterance.voice = preferredVoice
+        utterance.lang = preferredVoice.lang
+      } else {
+        utterance.lang = 'en-PH'
+      }
+      utterance.rate = 1.0
+      utterance.onend = () => {
+        setSpeakingMessageId((prev) => (prev === msg.id ? null : prev))
+      }
+      utterance.onerror = () => {
+        setSpeakingMessageId((prev) => (prev === msg.id ? null : prev))
+      }
+
+      setSpeakingMessageId(msg.id)
+      synth.speak(utterance)
+    },
+    [canSpeak, speakingMessageId]
+  )
+
+  const handleTranscribeAudio = useCallback(async (audioBase64: string, mimeType: string) => {
+    const res = await api.transcribeAudio(audioBase64, mimeType)
+    return res.transcript
+  }, [])
+
   const handleSendMessage = useCallback(
-    async (text: string) => {
+    async (text: string, attachment?: ChatImageAttachment) => {
       const trimmed = text.trim()
-      if (!trimmed || isThinking) return
+      if ((!trimmed && !attachment) || isThinking) return
 
       const userMsg: ExtendedChatMessage = {
         id: generateId(),
         role: 'user',
-        content: trimmed,
+        content: trimmed || 'Please inspect this photo.',
+        imageUrl: attachment?.imagePreviewUrl,
         timestamp: new Date().toISOString(),
       }
 
       setMessages((prev) => [...prev, userMsg])
       setIsThinking(true)
-      setIsStreaming(false)
+      setStreamingMessageId(null)
 
-      // Build chat history for Gemini, capped to the last 12 turns and excluding the welcome message
       const chatHistory = messages
         .filter((m) => m.id !== 'welcome-message')
         .slice(-12)
@@ -210,37 +292,69 @@ export default function AskMealiePage() {
           timestamp: Date.now(),
         }))
 
+      const currentMeals = activePet ? getTodayFeedings(activePet.id) : []
+      const dailyContext: MealieDailyContext | undefined = activePet
+        ? {
+            todayCalories,
+            dailyCalorieTarget: activePet.dailyCalorieTarget,
+            remainingCalories: Math.max(0, activePet.dailyCalorieTarget - todayCalories),
+            todayWaterMl,
+            waterGoalMl: activePet.waterGoal,
+            todayMeals: currentMeals.slice(0, 8).map((m) => ({
+              foodName: m.foodName,
+              portion: m.portion,
+              unit: m.unit,
+              calories: m.calories,
+              timestamp: m.timestamp,
+            })),
+          }
+        : undefined
+
       const appendMealieMessage = (msg: ExtendedChatMessage) => {
         latestMessageIdRef.current = msg.id
         setMessages((prev) => [...prev, msg])
       }
 
       const buildMealieMeta = (fullText: string) => {
-        const lower = fullText.toLowerCase()
-        const isEmergency =
-          lower.includes('emergency') || lower.includes('poison') || lower.includes('paws')
+        const hasNegatedEmergency =
+          /not\s+an\s+emergency|hindi\s+(ito\s+)?emergency|no\s+emergency/i.test(fullText)
+        const hasAffirmativeEmergency =
+          /(02)\s*8475-1688|seek\s+(immediate\s+)?veterinary|visit\s+a\s+vet\s+immediately|dalhin\s+agad\s+sa\s+vet|emergency\s+vet|toxic\s+ingestion|life-threatening/i.test(
+            fullText
+          )
+        const isEmergency = hasAffirmativeEmergency && !hasNegatedEmergency
+
+        if (isEmergency) {
+          return {
+            severity: 'emergency' as const,
+            actions: [
+              { label: '🚨 Find 24/7 Vet Clinic', type: 'link', value: '/#nearby-vets' },
+              { label: '📞 Call PAWS Hotline: (02) 8475-1688', type: 'link', value: 'tel:0284751688' },
+            ] as ChatAction[],
+          }
+        }
+
+        const contextualActions: ChatAction[] = []
+        if (/\b(kcal|calori|portion|grams?|rer|der|target|remaining)\b/i.test(fullText)) {
+          contextualActions.push({ label: '🍲 Meal Tracker', type: 'link', value: '/meal-tracker' })
+        }
+        if (/\b(food\s+library|kibble|wet\s+food|dry\s+food|ingredients?|brand)\b/i.test(fullText)) {
+          contextualActions.push({ label: '📖 Food Library', type: 'link', value: '/food-library' })
+        }
+
         return {
-          severity: (isEmergency ? 'emergency' : 'info') as 'emergency' | 'info',
-          actions: (isEmergency
-            ? [
-                { label: '🚨 Find 24/7 Vet Clinic', type: 'link', value: '/#nearby-vets' },
-                { label: '📞 Call PAWS Hotline: (02) 8475-1688', type: 'link', value: 'tel:0284751688' },
-              ]
-            : [
-                { label: '🍲 Meal Tracker', type: 'link', value: '/meal-tracker' },
-                { label: '📖 Food Library', type: 'link', value: '/food-library' },
-              ]) as ChatAction[],
+          severity: 'info' as const,
+          actions: contextualActions,
         }
       }
 
-      // Helper to stream chunks directly into a live Mealie message bubble
-      let streamingMsgId: string | null = null
+      let localStreamId: string | null = null
       const pushStreamChunk = (chunk: string) => {
-        if (!streamingMsgId) {
+        if (!localStreamId) {
           const newId = generateId()
-          streamingMsgId = newId
+          localStreamId = newId
           latestMessageIdRef.current = newId
-          setIsStreaming(true)
+          setStreamingMessageId(newId)
           setMessages((prev) => [
             ...prev,
             {
@@ -252,7 +366,7 @@ export default function AskMealiePage() {
             },
           ])
         } else {
-          const targetId = streamingMsgId
+          const targetId = localStreamId
           setMessages((prev) =>
             prev.map((m) => (m.id === targetId ? { ...m, content: m.content + chunk } : m))
           )
@@ -261,7 +375,7 @@ export default function AskMealiePage() {
 
       const finalizeStreamMessage = (fullText: string, timestamp?: string) => {
         const meta = buildMealieMeta(fullText)
-        if (!streamingMsgId) {
+        if (!localStreamId) {
           appendMealieMessage({
             id: generateId(),
             role: 'mealie',
@@ -271,7 +385,7 @@ export default function AskMealiePage() {
           })
           return
         }
-        const targetId = streamingMsgId
+        const targetId = localStreamId
         setMessages((prev) =>
           prev.map((m) =>
             m.id === targetId
@@ -286,16 +400,16 @@ export default function AskMealiePage() {
         )
       }
 
-      // 1. Try streaming server-side Gemini AI proxy first (abortable 6s first-chunk timeout)
+      // 1. Try streaming server-side Gemini AI proxy first
       const proxyController = new AbortController()
       activeStreamAbortRef.current = proxyController
       let proxyFirstChunkTimer: number | undefined = window.setTimeout(
         () => proxyController.abort(),
-        6000
+        attachment ? 20000 : 15000
       )
       try {
         const proxyRes = await api.chatGeminiProxyStream(
-          trimmed,
+          userMsg.content,
           chatHistory,
           activePet || undefined,
           (chunk) => {
@@ -305,20 +419,23 @@ export default function AskMealiePage() {
             }
             pushStreamChunk(chunk)
           },
-          proxyController.signal
+          proxyController.signal,
+          attachment
+            ? { imageBase64: attachment.imageBase64, imageMimeType: attachment.imageMimeType }
+            : undefined,
+          dailyContext
         )
 
         if (proxyRes?.reply) {
           finalizeStreamMessage(proxyRes.reply, proxyRes.timestamp)
-          setIsStreaming(false)
+          setStreamingMessageId(null)
           setIsThinking(false)
           activeStreamAbortRef.current = null
           return
         }
       } catch {
-        // Only fall back if no tokens have streamed yet
-        if (streamingMsgId) {
-          setIsStreaming(false)
+        if (localStreamId) {
+          setStreamingMessageId(null)
           setIsThinking(false)
           activeStreamAbortRef.current = null
           return
@@ -331,7 +448,7 @@ export default function AskMealiePage() {
 
       // 2. Try calling backend rule-based API
       try {
-        const res = await api.chatMealie(trimmed, activePet || undefined)
+        const res = await api.chatMealie(userMsg.content, activePet || undefined)
         const mealieMsg: ExtendedChatMessage = {
           id: generateId(),
           role: 'mealie',
@@ -342,8 +459,8 @@ export default function AskMealiePage() {
         }
         appendMealieMessage(mealieMsg)
       } catch {
-        // 4. Fallback to local rule engine
-        const response = generateMealieAnswer(trimmed, activePet)
+        // 3. Fallback to local rule engine
+        const response = generateMealieAnswer(userMsg.content, activePet)
         const mealieMsg: ExtendedChatMessage = {
           id: generateId(),
           role: 'mealie',
@@ -354,15 +471,15 @@ export default function AskMealiePage() {
         }
         appendMealieMessage(mealieMsg)
       } finally {
-        setIsStreaming(false)
+        setStreamingMessageId(null)
         setIsThinking(false)
         activeStreamAbortRef.current = null
       }
     },
-    [isThinking, activePet, messages],
+    [isThinking, activePet, messages, todayCalories, todayWaterMl, getTodayFeedings]
   )
 
-  // Auto-send query parameter if navigated with /ask-mealie?q=... (e.g. from homepage quick suggestions)
+  // Auto-send query parameter if navigated with /ask-mealie?q=...
   const queryHandledRef = useRef(false)
   useEffect(() => {
     const qParam = searchParams.get('q')
@@ -373,71 +490,60 @@ export default function AskMealiePage() {
     }
   }, [searchParams, handleSendMessage, setSearchParams])
 
-  // Handle action click (chip triggers follow-up question)
   const handleActionClick = (action: ChatAction) => {
     if (action.type === 'chip' && action.value) {
       handleSendMessage(action.value)
     }
   }
 
-  // Handle voice mockup click
-  const handleVoiceClick = () => {
-    addToast('Voice input: Speak now (Speech Recognition active)', 'info')
-  }
-
   return (
-    <div className="flex h-full min-h-0 min-w-0 w-full flex-col bg-background dark:bg-card overflow-x-hidden overflow-y-auto">
-      <div className="mx-auto flex h-full min-h-[32rem] w-full max-w-4xl shrink-0 flex-col px-3 sm:px-6 py-2 sm:py-3">
-        {/* 1. Header with Pet Context Switcher */}
-        <div className="shrink-0 rounded-2xl border border-border/80 dark:border-border bg-card dark:bg-card shadow-xs overflow-hidden">
-          <ChatHeader
-            pets={pets}
-            activePet={activePet}
-            onSelectPet={handleSelectPet}
-            onClearChat={handleClearChat}
-          />
-        </div>
+    <div className="flex h-full min-h-0 min-w-0 w-full flex-col bg-background overflow-hidden">
+      {/* Compact Top Workspace Header */}
+      <ChatHeader
+        pets={pets}
+        activePet={activePet}
+        onSelectPet={handleSelectPet}
+        onClearChat={handleClearChat}
+        dailySummary={dailySummary}
+      />
 
-        {/* 2. Top Banner: Veterinary Advice Disclaimer */}
-        <div className="mt-2 shrink-0 rounded-xl overflow-hidden border border-amber-300/60 dark:border-amber-400/30 shadow-2xs">
-          <VeterinaryDisclaimerBanner />
-        </div>
-
-        {/* 3. Messages Scroll Area */}
-        <div
-          ref={messagesContainerRef}
-          className="my-3 min-h-24 min-w-0 flex-1 overflow-x-hidden overflow-y-auto rounded-2xl border border-border/80 dark:border-border bg-card dark:bg-card/90 p-4 sm:p-6 space-y-4 shadow-sm"
-        >
+      {/* Spacious Borderless Conversation Canvas */}
+      <div
+        ref={messagesContainerRef}
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
+      >
+        <div className="mx-auto w-full max-w-3xl px-4 sm:px-6 py-6 space-y-6">
           {messages.map((msg) => (
             <MessageBubble
               key={msg.id}
               message={msg}
               onActionClick={handleActionClick}
+              canSpeak={canSpeak}
+              isSpeaking={speakingMessageId === msg.id}
+              onToggleSpeak={handleToggleSpeak}
+              isStreaming={streamingMessageId === msg.id}
             />
           ))}
 
-          {/* 4. Typing Indicator (shown until the first streamed chunk arrives) */}
           {isThinking && !isStreaming && <TypingIndicator />}
         </div>
+      </div>
 
-        {/* 5. Bottom Interactive Deck (Quick Chips + Chat Input) */}
-        <div className="shrink-0 space-y-2 pb-1">
-          {/* Quick-Question Suggestion Chips */}
-          <div className="rounded-xl border border-border/70 dark:border-border bg-card/80 dark:bg-card/80 shadow-2xs overflow-hidden">
-            <QuickChips
-              onSelectChip={handleSendMessage}
-              disabled={isThinking}
-            />
-          </div>
-
-          {/* Chat Input Area */}
-          <div className="rounded-2xl border border-border/80 dark:border-border bg-card dark:bg-card shadow-sm overflow-hidden">
-            <ChatInput
-              onSendMessage={handleSendMessage}
-              disabled={isThinking}
-              onVoiceClick={handleVoiceClick}
-            />
-          </div>
+      {/* Floating Bottom Composer */}
+      <div className="shrink-0 bg-gradient-to-t from-background via-background/95 to-transparent pt-2 pb-3 sm:pb-4">
+        <div className="mx-auto w-full max-w-3xl px-3 sm:px-6">
+          <ChatInput
+            onSendMessage={handleSendMessage}
+            disabled={isThinking}
+            petName={activePet?.name}
+            petSpecies={activePet?.species}
+            onVoiceUnsupported={() =>
+              addToast('Voice input is not supported in this browser.', 'warning')
+            }
+            onVoiceError={(msg) => addToast(msg, 'warning')}
+            onTranscribeAudio={handleTranscribeAudio}
+            onImageError={(msg) => addToast(msg, 'error')}
+          />
         </div>
       </div>
     </div>

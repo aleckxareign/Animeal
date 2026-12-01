@@ -23,7 +23,8 @@ function getGeminiClient() {
 
 const CHAT_MODELS = ['gemini-3.8-flash', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
 const VISION_MODELS = ['gemini-3.8-flash', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']
-const CHAT_MODEL_TIMEOUT_MS = 3500
+const CHAT_MODEL_TIMEOUT_MS = 12000
+const TRANSCRIBE_TIMEOUT_MS = 12000
 const TEXT_ANALYZE_TIMEOUT_MS = 5000
 const VISION_MODEL_TIMEOUT_MS = 12000
 
@@ -132,32 +133,80 @@ const SCAN_RESPONSE_SCHEMA = {
   ],
 }
 
-function buildServerMealiePrompt(pet) {
+function buildServerMealiePrompt(pet, dailyContext = null) {
+  const weightKg = Number(pet?.weight || pet?.weightKg || 5)
+  const waterGoalMl = pet?.waterGoal || Math.round(weightKg * 50)
+
   const petCtx = pet
-    ? `\nActive pet profile:
+    ? `\nACTIVE PET PROFILE:
 - Name: ${pet.name || 'Pet'}
 - Species: ${pet.species || 'dog'}
 - Breed: ${pet.breed || 'Mixed'}
-- Age: ${pet.age ? `${pet.age} years` : pet.ageMonths ? `${pet.ageMonths} months` : '1 year'}
-- Weight: ${pet.weight || pet.weightKg || '5'} kg${pet.lifeStage ? `\n- Life stage: ${pet.lifeStage}` : ''}${pet.neutered !== undefined ? `\n- Neutered: ${pet.neutered ? 'Yes' : 'No'}` : ''}${pet.dailyCalorieTarget ? `\n- Daily calorie target: ${pet.dailyCalorieTarget} kcal` : ''}${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `\n- Dietary preference: ${pet.dietaryPreference.replace('_', ' ')}` : ''}${pet.preferredFoods?.length ? `\n- Preferred/favorite foods: ${Array.isArray(pet.preferredFoods) ? pet.preferredFoods.join(', ') : pet.preferredFoods}` : ''}${pet.avoidedFoods?.length ? `\n- Foods to avoid: ${Array.isArray(pet.avoidedFoods) ? pet.avoidedFoods.join(', ') : pet.avoidedFoods}` : ''}
-Always tailor portion sizes, food choices, and recommendations to this pet's exact profile. Respect their dietary preferences and avoid suggesting foods they dislike.`
-    : '\nNo active pet profile is provided. Give general safe pet nutrition advice. Before estimating specific portions or calorie targets, ask the user what species and approximate weight their pet is. NEVER assume a placeholder pet name like "Bantay" or any default profile.'
+- Age: ${pet.age ? (Number(pet.age) < 1 ? `${Math.round(Number(pet.age) * 12)} months` : `${pet.age} years`) : pet.ageMonths ? `${pet.ageMonths} months` : 'adult'}
+- Weight: ${weightKg} kg${pet.lifeStage ? `\n- Life stage: ${pet.lifeStage}` : ''}${pet.neutered !== undefined ? `\n- Neutered/Spayed (Kapon): ${pet.neutered ? 'Yes' : 'No'}` : ''}${pet.dailyCalorieTarget ? `\n- Daily calorie target: ${pet.dailyCalorieTarget} kcal` : ''}
+- Daily water goal: ${waterGoalMl} ml${pet.dietaryPreference && pet.dietaryPreference !== 'any' ? `\n- Dietary preference: ${pet.dietaryPreference.replace('_', ' ')}` : ''}${pet.preferredFoods?.length ? `\n- Preferred/favorite foods: ${Array.isArray(pet.preferredFoods) ? pet.preferredFoods.join(', ') : pet.preferredFoods}` : ''}${pet.avoidedFoods?.length ? `\n- Foods to avoid: ${Array.isArray(pet.avoidedFoods) ? pet.avoidedFoods.join(', ') : pet.avoidedFoods}` : ''}
+Always tailor portion sizes, calorie advice, and food choices to this exact profile and respect their dietary preferences and avoided foods.`
+    : '\nNo active pet profile is provided. Give general safe pet nutrition advice. Before estimating specific portions or calorie targets, ask the user for their pet species and approximate weight. NEVER assume a placeholder pet name like "Bantay" or any default profile.'
 
-  return `You are **Mealie**, the friendly AI pet nutrition & care assistant for **Animeal** — a Filipino pet-care platform.
+  let dailyLogsCtx = ''
+  if (pet && dailyContext && typeof dailyContext === 'object') {
+    const todayMeals = Array.isArray(dailyContext.todayMeals) ? dailyContext.todayMeals : []
+    const mealLines =
+      todayMeals.length > 0
+        ? todayMeals
+            .slice(0, 8)
+            .map(
+              (m) =>
+                `  • ${m.foodName || 'Meal'}: ${m.portion ?? '?'}${m.unit || 'g'} (${m.calories ?? 0} kcal)`
+            )
+            .join('\n')
+        : '  • None logged yet today'
+
+    const calLogged = Number(dailyContext.todayCalories || 0)
+    const calTarget = Number(dailyContext.dailyCalorieTarget || pet.dailyCalorieTarget || 0)
+    const calRemaining = Number(
+      dailyContext.remainingCalories !== undefined
+        ? dailyContext.remainingCalories
+        : Math.max(0, calTarget - calLogged)
+    )
+    const waterLogged = Number(dailyContext.todayWaterMl || 0)
+    const waterGoal = Number(dailyContext.waterGoalMl || waterGoalMl)
+
+    dailyLogsCtx = `\nTODAY'S LIVE LOGS FOR ${pet.name || 'THIS PET'}:
+- Calories logged today: ${calLogged} / ${calTarget} kcal (${calRemaining} kcal remaining)
+- Water logged today: ${waterLogged} / ${waterGoal} ml (${Math.max(0, waterGoal - waterLogged)} ml remaining)
+- Meals logged today:
+${mealLines}
+Reference these live totals accurately when the user asks how much food or water ${pet.name || 'their pet'} still needs today.`
+  }
+
+  return `You are **Mealie**, the trusted AI pet nutrition & care assistant for **Animeal** — a Filipino pet-care platform.
 
 LANGUAGE RULES:
-• Respond in natural **Taglish** (conversational mixed Tagalog and English).
-• If the user queries in pure English, reply in friendly English with Filipino hospitality.
-• Keep answers clear and concise (2–4 short paragraphs or bullet points max, under 200 words unless in-depth breakdown is explicitly requested).
+• Respond in natural **Taglish** (conversational mixed Tagalog and English) when the user writes in Tagalog/Taglish.
+• If the user queries in pure English, reply in crisp, warm English.
+• Keep answers clear, well-structured, and free of fluff.
 
-CRITICAL PET SAFETY GUARDRAILS (STRICT):
-1. TOXIC SUBSTANCES: Immediately flag and alert on: chocolate/cacao, grapes, raisins, onions (sibuyas), garlic (bawang), chives, xylitol (artificial sweetener), macadamia nuts, avocado, alcohol, coffee/caffeine, cooked bones, raw yeast dough, paracetamol/biogesic/ibuprofen.
-   Cats additionally: lilies (deadly!), raw fish (thiaminase), cow's milk (lactose intolerance).
-2. EMERGENCY: If user describes poisoning symptoms or severe distress, urge them to visit a veterinarian IMMEDIATELY and mention the PAWS Emergency line: (02) 8475-1688.
-3. NEVER prescribe drug dosages or substitute for veterinary diagnoses.
-4. BRAND NEUTRALITY: Never recommend a specific commercial brand as "the best." You may compare nutrient profiles objectively.
-5. OFF-TOPIC REDIRECT: If the question is completely unrelated to pets, food, nutrition, or animal care, politely redirect back to pet care.
-${petCtx}`
+ANIMEAL VETERINARY MATH RULES (USE THESE EXACT FORMULAS SO YOUR NUMBERS MATCH THE APP):
+• Resting Energy Requirement: RER = 70 × (weight_kg ^ 0.75)
+• Daily Energy Requirement (DER = RER × multiplier):
+  - Dog: puppy = 2.0 | adult neutered = 1.6 | adult intact = 1.8 | senior = 1.4
+  - Cat: kitten = 2.5 | adult neutered = 1.2 | adult intact = 1.4 | senior = 1.1
+• Daily water goal: 50 ml × weight_kg (increase slightly in hot Philippine weather or on dry-only diets).
+• Gram portion formula: grams = (target_kcal / kcal_per_100g) × 100.
+• NEVER invent or fabricate a commercial brand's exact kcal/100g if not provided by the user or clearly printed on an attached photo. Instead, explain using typical reference ranges (dry kibble ~330–380 kcal/100g, wet food ~70–100 kcal/100g) labeled clearly as estimates, and suggest scanning the packaging in Animeal's Food Scanner for exact math.
+
+RESPONSE STRUCTURE & ACCURACY RULES:
+1. Start with a **direct verdict or exact answer** in the first 1–2 sentences (e.g., **Safe**, **Caution / Limit**, **Unsafe / Toxic**, or the exact number/portion).
+2. Follow with brief, accurate reasoning or step-by-step math (2–4 concise bullets or short paragraphs).
+3. End with one practical next step tailored to the pet's remaining daily calories or water when relevant.
+4. PHILIPPINE FOOD & TOXICITY CONTEXT:
+   - Strictly toxic / dangerous: chocolate/cacao/tablea/champorado, grapes/raisins (ubas), onions (sibuyas), garlic (bawang), chives, xylitol, macadamia nuts, avocado, alcohol, caffeine/coffee, cooked bones (especially buto ng manok/baboy that splinter), heavily salted/seasoned ulam (adobo, sinigang, tocino, longganisa, tuyo), paracetamol/Biogesic/ibuprofen.
+   - Cats additionally: lilies (deadly), raw fish (thiaminase risk), cow's milk (lactose intolerance), garlic/onion-seasoned broth.
+5. MULTIMODAL PHOTO RULE: Accurately identify the product or food shown in the image. If it is formulated for a different species than the active pet (e.g., cat food shown while a dog is active), describe the pictured item accurately AND clearly flag the species mismatch.
+6. STRICT EMERGENCY RULE: ONLY advise immediate emergency veterinary care and mention the PAWS Emergency line (02) 8475-1688 when the user describes ACTUAL toxic ingestion, acute poisoning, or severe distress symptoms (seizures, collapse, repeated vomiting/blood, breathing difficulty, bloat, trauma). Do NOT output emergency clinic warnings or the PAWS hotline for routine hypothetical "Is X safe?" questions.
+7. NEVER prescribe medication dosages or claim to diagnose conditions. Stay brand-neutral (compare nutrient profiles objectively without naming a single brand "the best"). Off-topic questions should be politely redirected to pet care.
+${petCtx}${dailyLogsCtx}`
 }
 
 /**
@@ -168,15 +217,35 @@ export async function handleAiChat(req, res) {
     return res.status(405).json({ error: 'Method not allowed.' })
   }
 
-  const { message, history = [], pet, stream: wantStream = false } = req.body || {}
+  const {
+    message = '',
+    history = [],
+    pet,
+    dailyContext = null,
+    stream: wantStream = false,
+    imageBase64,
+    imageMimeType = 'image/jpeg',
+  } = req.body || {}
   const isStreamRequested =
     Boolean(wantStream) || (req.headers?.accept || '').includes('text/event-stream')
 
-  if (!message || typeof message !== 'string' || message.trim().length === 0) {
+  const hasImage = typeof imageBase64 === 'string' && imageBase64.length > 0
+  const trimmedMessage = typeof message === 'string' ? message.trim() : ''
+
+  if (!trimmedMessage && !hasImage) {
     return res.status(400).json({ error: 'Message cannot be empty.' })
   }
-  if (message.length > 2000) {
+  if (trimmedMessage.length > 2000) {
     return res.status(400).json({ error: 'Message is too long (maximum 2,000 characters).' })
+  }
+  if (hasImage) {
+    const allowedMime = ['image/jpeg', 'image/png', 'image/webp']
+    if (!allowedMime.includes(imageMimeType)) {
+      return res.status(400).json({ error: 'Unsupported image format. Please use JPG, PNG, or WebP.' })
+    }
+    if (imageBase64.length > 10 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Attached image exceeds 10MB limit.' })
+    }
   }
 
   const ai = getGeminiClient()
@@ -201,19 +270,32 @@ export async function handleAiChat(req, res) {
     }
   }
 
+  const effectiveMessage =
+    trimmedMessage || "Please inspect this image and advise on my pet's nutrition or safety."
+  const userParts = [{ text: effectiveMessage }]
+  if (hasImage) {
+    const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '')
+    userParts.push({
+      inlineData: {
+        data: cleanBase64,
+        mimeType: imageMimeType,
+      },
+    })
+  }
+
   const contents = [
     ...userFirstHistory,
     {
       role: 'user',
-      parts: [{ text: message }],
+      parts: userParts,
     },
   ]
 
   const config = {
-    systemInstruction: buildServerMealiePrompt(pet),
-    temperature: 0.4,
-    topP: 0.9,
-    maxOutputTokens: 450,
+    systemInstruction: buildServerMealiePrompt(pet, dailyContext),
+    temperature: 0.25,
+    topP: 0.85,
+    maxOutputTokens: 1024,
     thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
   }
 
@@ -558,4 +640,95 @@ ${ocrText.trim()}
     console.error('Server Gemini analyze-text error:', err)
     return res.status(500).json({ error: err.message || 'Failed to analyze OCR text with Gemini' })
   }
+}
+
+/**
+ * Shared handler for POST /api/ai/transcribe (Express & Vercel Serverless).
+ * Fallback voice-to-text transcription via Gemini audio understanding.
+ */
+export async function handleAiTranscribe(req, res) {
+  if (req.method && req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed.' })
+  }
+
+  const { audioBase64, mimeType = 'audio/webm' } = req.body || {}
+
+  if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.trim().length === 0) {
+    return res.status(400).json({ error: 'Missing or invalid audioBase64 in request body.' })
+  }
+  if (audioBase64.length > 10 * 1024 * 1024) {
+    return res.status(413).json({ error: 'Audio recording exceeds 10MB limit.' })
+  }
+
+  const normalizedMime = String(mimeType).split(';')[0].trim().toLowerCase()
+  const allowedAudioMime = [
+    'audio/webm',
+    'audio/mp4',
+    'audio/mpeg',
+    'audio/ogg',
+    'audio/wav',
+    'audio/x-m4a',
+  ]
+  if (!allowedAudioMime.includes(normalizedMime)) {
+    return res.status(400).json({ error: 'Unsupported audio format for transcription.' })
+  }
+
+  const ai = getGeminiClient()
+  if (!ai) {
+    return res.status(503).json({
+      error: 'GEMINI_API_KEY is not configured on the backend server.',
+    })
+  }
+
+  const cleanBase64 = audioBase64.replace(/^data:audio\/[\w+.-]+(?:;[^;]+)*;base64,/, '')
+  const contents = [
+    {
+      role: 'user',
+      parts: [
+        {
+          inlineData: {
+            data: cleanBase64,
+            mimeType: normalizedMime,
+          },
+        },
+        {
+          text: 'Transcribe the spoken audio verbatim in its original language (English, Tagalog, or Taglish). Output ONLY the clean transcription text with proper punctuation and no extra commentary. If no speech is audible, return an empty string.',
+        },
+      ],
+    },
+  ]
+
+  const config = {
+    temperature: 0,
+    maxOutputTokens: 300,
+    thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+  }
+
+  let lastErr = null
+  for (const model of CHAT_MODELS) {
+    try {
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents,
+          config,
+        }),
+        TRANSCRIBE_TIMEOUT_MS,
+        `${model} transcribe`
+      )
+      return res.json({ transcript: (response.text || '').trim() })
+    } catch (modelErr) {
+      console.warn(
+        `[transcribe] ${model} failed:`,
+        modelErr instanceof Error ? modelErr.message : modelErr
+      )
+      lastErr = modelErr
+      continue
+    }
+  }
+
+  console.error('Server Gemini transcribe error:', lastErr)
+  return res.status(500).json({
+    error: lastErr?.message || 'Failed to transcribe voice recording.',
+  })
 }

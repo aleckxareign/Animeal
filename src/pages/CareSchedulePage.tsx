@@ -5,28 +5,34 @@ import {
   Plus,
   CheckCircle2,
   Trash2,
-  Edit2,
-  Filter,
   User,
   Bell,
-  Sparkles,
-  AlertCircle,
-  Tag,
   Repeat,
   CalendarDays,
   CalendarRange,
+  BellOff,
 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import { useToast } from '../context/ToastContext'
-import type { ScheduleTask, TaskType, TaskFrequency } from '../types'
+import type { ScheduleTask, TaskType } from '../types'
 import { formatDate, formatTime, isToday } from '../utils/formatters'
 import AddTaskModal, { TASK_TYPE_CONFIGS } from '../components/pet-wellness/AddTaskModal'
+import PetAvatar from '../components/meal-tracker/PetAvatar'
 
 type ViewMode = 'daily' | 'weekly' | 'all'
 type FilterStatus = 'all' | 'pending' | 'completed'
 
 export default function CareSchedulePage() {
-  const { pets, activePet, setActivePet, tasks, updateTask, completeTask, snoozeTask, removeTask, household } = useApp()
+  const {
+    pets,
+    activePet,
+    tasks,
+    updateTask,
+    completeTask,
+    snoozeTask,
+    removeTask,
+    household,
+  } = useApp()
   const { addToast } = useToast()
 
   const [selectedPetId, setSelectedPetId] = useState<string>(activePet?.id || pets[0]?.id || 'all')
@@ -34,12 +40,14 @@ export default function CareSchedulePage() {
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('all')
   const [viewMode, setViewMode] = useState<ViewMode>('daily')
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
-  const [editingTask, setEditingTask] = useState<ScheduleTask | null>(null)
   const [activeCompleter, setActiveCompleter] = useState<string>(household[0]?.name || 'Me')
 
-  // Notification status
   const [hasNotificationPermission, setHasNotificationPermission] = useState(() => {
-    return typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted'
+    return (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    )
   })
 
   const requestNotifications = async () => {
@@ -60,7 +68,6 @@ export default function CareSchedulePage() {
     }
   }
 
-  // Filter tasks based on selected pet, category, status, and view
   const filteredTasks = tasks.filter((t) => {
     if (selectedPetId !== 'all' && t.petId !== selectedPetId) return false
     if (selectedCategory !== 'all' && t.type !== selectedCategory) return false
@@ -93,6 +100,20 @@ export default function CareSchedulePage() {
     }
   }
 
+  const handleSnoozeHours = (taskId: string, hoursAhead: number) => {
+    const futureDate = new Date(Date.now() + hoursAhead * 60 * 60 * 1000).toISOString()
+    snoozeTask(taskId, futureDate)
+    addToast(`Reminder snoozed (+${hoursAhead}h).`, 'info')
+  }
+
+  const handleSnoozeTomorrow = (taskId: string) => {
+    const tomorrow = new Date()
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    tomorrow.setHours(9, 0, 0, 0)
+    snoozeTask(taskId, tomorrow.toISOString())
+    addToast('Reminder snoozed until tomorrow 9:00 AM.', 'info')
+  }
+
   const handleDelete = (id: string, title: string) => {
     if (window.confirm(`Delete task "${title}"?`)) {
       removeTask(id)
@@ -101,7 +122,9 @@ export default function CareSchedulePage() {
   }
 
   const pendingCount = tasks.filter((t) => !t.completed).length
-  const completedTodayCount = tasks.filter((t) => t.completed && t.completedAt && isToday(t.completedAt)).length
+  const completedTodayCount = tasks.filter(
+    (t) => t.completed && t.completedAt && isToday(t.completedAt)
+  ).length
 
   return (
     <div className="min-h-screen bg-background/30 dark:bg-card py-10 px-4 sm:px-8 lg:px-12 transition-colors">
@@ -111,13 +134,13 @@ export default function CareSchedulePage() {
           <div>
             <div className="inline-flex items-center gap-2 rounded-full bg-brand-sage/10 dark:bg-brand-sage/20 px-3.5 py-1 text-xs font-bold text-brand-accent mb-2">
               <Calendar className="size-3.5" />
-              <span>Scheduling & Smart Reminders System</span>
+              <span>Scheduling &amp; Smart Reminders System</span>
             </div>
             <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-foreground dark:text-white tracking-tight">
-              Care Schedule & Reminders
+              Care Schedule &amp; Reminders
             </h1>
-            <p className="text-sm sm:text-base text-muted-foreground dark:text-muted-foreground mt-1">
-              Plan, assign, and track feeding, medication, grooming, and veterinary care for your household.
+            <p className="text-sm sm:text-base text-muted-foreground mt-1">
+              Plan, assign, snooze, and track feeding, medication, grooming, and veterinary care for your household.
             </p>
           </div>
 
@@ -126,7 +149,7 @@ export default function CareSchedulePage() {
               <button
                 type="button"
                 onClick={requestNotifications}
-                className="flex items-center gap-2 rounded-xl border border-brand-sage/40 bg-card dark:bg-card px-4 py-2.5 text-xs font-bold text-brand-accent hover:bg-brand-sage/10 transition"
+                className="flex items-center gap-2 rounded-xl border border-brand-sage/40 bg-card px-4 py-2.5 text-xs font-bold text-brand-accent hover:bg-brand-sage/10 transition cursor-pointer"
               >
                 <Bell className="size-4 animate-bounce" />
                 <span>Enable Push Notifications</span>
@@ -136,7 +159,7 @@ export default function CareSchedulePage() {
             <button
               type="button"
               onClick={() => setIsAddModalOpen(true)}
-              className="flex items-center gap-2 rounded-2xl bg-brand-sage px-5 py-3 text-sm font-bold text-white shadow-md hover:bg-brand-sage/90 hover:shadow-lg transition transform hover:-translate-y-0.5 active:translate-y-0"
+              className="flex items-center gap-2 rounded-2xl bg-brand-sage px-5 py-3 text-sm font-bold text-white shadow-md hover:bg-brand-sage/90 hover:shadow-lg transition transform hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
             >
               <Plus className="size-5" />
               <span>Add Care Task</span>
@@ -146,28 +169,28 @@ export default function CareSchedulePage() {
 
         {/* Quick Stats Overview */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="rounded-2xl border border-border/80 dark:border-border bg-card dark:bg-card p-5 shadow-2xs">
-            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground dark:text-muted-foreground">
+          <div className="rounded-2xl border border-border/80 bg-card p-5 shadow-2xs">
+            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
               Pending Tasks
             </p>
-            <p className="font-display text-3xl font-extrabold text-amber-600 dark:text-amber-300 dark:text-amber-400 mt-1">
+            <p className="font-display text-3xl font-extrabold text-amber-600 dark:text-amber-300 mt-1">
               {pendingCount}
             </p>
-            <p className="text-xs text-muted-foreground dark:text-muted-foreground mt-1">Awaiting completion</p>
+            <p className="text-xs text-muted-foreground mt-1">Awaiting completion</p>
           </div>
 
-          <div className="rounded-2xl border border-border/80 dark:border-border bg-card dark:bg-card p-5 shadow-2xs">
-            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground dark:text-muted-foreground">
+          <div className="rounded-2xl border border-border/80 bg-card p-5 shadow-2xs">
+            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
               Completed Today
             </p>
             <p className="font-display text-3xl font-extrabold text-brand-accent dark:text-emerald-400 mt-1">
               {completedTodayCount}
             </p>
-            <p className="text-xs text-muted-foreground dark:text-muted-foreground mt-1">Tasks accomplished</p>
+            <p className="text-xs text-muted-foreground mt-1">Tasks accomplished</p>
           </div>
 
-          <div className="rounded-2xl border border-border/80 dark:border-border bg-card dark:bg-card p-5 shadow-2xs">
-            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground dark:text-muted-foreground">
+          <div className="rounded-2xl border border-border/80 bg-card p-5 shadow-2xs">
+            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
               Active Completer
             </p>
             <div className="flex items-center gap-2 mt-2">
@@ -175,7 +198,7 @@ export default function CareSchedulePage() {
               <select
                 value={activeCompleter}
                 onChange={(e) => setActiveCompleter(e.target.value)}
-                className="bg-background dark:bg-card border border-border dark:border-border rounded-lg px-2.5 py-1 text-xs font-bold text-foreground dark:text-white"
+                className="bg-background border border-border rounded-lg px-2.5 py-1 text-xs font-bold text-foreground"
               >
                 {household.map((m) => (
                   <option key={m.id} value={m.name}>
@@ -184,32 +207,33 @@ export default function CareSchedulePage() {
                 ))}
               </select>
             </div>
-            <p className="text-[11px] text-muted-foreground dark:text-muted-foreground mt-1">Attributed on check-off</p>
+            <p className="text-[11px] text-muted-foreground mt-1">Attributed on check-off</p>
           </div>
         </div>
 
         {/* Filter Toolbar */}
-        <div className="rounded-2xl border border-border/80 dark:border-border bg-card dark:bg-card p-4 sm:p-5 shadow-sm space-y-4">
+        <div className="rounded-2xl border border-border/80 bg-card p-4 sm:p-5 shadow-sm space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            {/* View Mode Tabs */}
-            <div className="flex rounded-xl bg-muted dark:bg-card p-1 text-xs font-bold text-muted-foreground dark:text-muted-foreground">
+            <div className="flex rounded-xl bg-muted p-1 text-xs font-bold text-muted-foreground">
               <button
+                type="button"
                 onClick={() => setViewMode('daily')}
-                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg transition ${
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg transition cursor-pointer ${
                   viewMode === 'daily'
-                    ? 'bg-card dark:bg-slate-700 text-foreground dark:text-white shadow-2xs'
+                    ? 'bg-card text-foreground shadow-2xs'
                     : 'hover:text-foreground'
                 }`}
               >
                 <CalendarDays className="size-3.5" />
-                <span>Today's Agenda</span>
+                <span>Today&apos;s Agenda</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setViewMode('weekly')}
-                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg transition ${
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg transition cursor-pointer ${
                   viewMode === 'weekly'
-                    ? 'bg-card dark:bg-slate-700 text-foreground dark:text-white shadow-2xs'
+                    ? 'bg-card text-foreground shadow-2xs'
                     : 'hover:text-foreground'
                 }`}
               >
@@ -218,10 +242,11 @@ export default function CareSchedulePage() {
               </button>
 
               <button
+                type="button"
                 onClick={() => setViewMode('all')}
-                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg transition ${
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg transition cursor-pointer ${
                   viewMode === 'all'
-                    ? 'bg-card dark:bg-slate-700 text-foreground dark:text-white shadow-2xs'
+                    ? 'bg-card text-foreground shadow-2xs'
                     : 'hover:text-foreground'
                 }`}
               >
@@ -230,18 +255,18 @@ export default function CareSchedulePage() {
               </button>
             </div>
 
-            {/* Status Filter */}
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-muted-foreground dark:text-muted-foreground">Status:</span>
-              <div className="flex rounded-lg border border-border dark:border-border p-0.5 text-xs font-bold">
+              <span className="text-xs font-semibold text-muted-foreground">Status:</span>
+              <div className="flex rounded-lg border border-border p-0.5 text-xs font-bold">
                 {(['all', 'pending', 'completed'] as FilterStatus[]).map((st) => (
                   <button
                     key={st}
+                    type="button"
                     onClick={() => setStatusFilter(st)}
-                    className={`px-3 py-1.5 rounded-md capitalize transition ${
+                    className={`px-3 py-1.5 rounded-md capitalize transition cursor-pointer ${
                       statusFilter === st
                         ? 'bg-brand-sage text-white shadow-xs'
-                        : 'text-muted-foreground dark:text-muted-foreground hover:text-foreground'
+                        : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     {st}
@@ -251,17 +276,17 @@ export default function CareSchedulePage() {
             </div>
           </div>
 
-          {/* Pet Switcher & Category Badges */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-border dark:border-border">
-            {/* Pet Selector */}
+          {/* Pet Switcher & Category Filter */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-border">
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              <span className="text-xs font-semibold text-muted-foreground dark:text-muted-foreground shrink-0">Pet:</span>
+              <span className="text-xs font-semibold text-muted-foreground shrink-0">Pet:</span>
               <button
+                type="button"
                 onClick={() => setSelectedPetId('all')}
-                className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 transition ${
+                className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 transition cursor-pointer ${
                   selectedPetId === 'all'
-                    ? 'bg-brand-dark dark:bg-card text-white dark:text-foreground'
-                    : 'bg-muted dark:bg-card text-muted-foreground dark:text-muted-foreground'
+                    ? 'bg-brand-dark text-white dark:bg-card dark:text-foreground'
+                    : 'bg-muted text-muted-foreground'
                 }`}
               >
                 All Pets
@@ -269,33 +294,39 @@ export default function CareSchedulePage() {
               {pets.map((p) => (
                 <button
                   key={p.id}
+                  type="button"
                   onClick={() => setSelectedPetId(p.id)}
-                  className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold shrink-0 transition ${
+                  className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold shrink-0 transition cursor-pointer ${
                     selectedPetId === p.id
                       ? 'bg-brand-sage text-white shadow-xs'
-                      : 'bg-muted dark:bg-card text-muted-foreground dark:text-muted-foreground'
+                      : 'bg-muted text-muted-foreground'
                   }`}
                 >
-                  <span>{p.avatarEmoji}</span>
+                  <PetAvatar
+                    avatarUrl={p.avatarUrl}
+                    avatarEmoji={p.avatarEmoji}
+                    species={p.species}
+                    name={p.name}
+                    size="xs"
+                  />
                   <span>{p.name}</span>
                 </button>
               ))}
             </div>
 
-            {/* Category Filter */}
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-muted-foreground dark:text-muted-foreground">Category:</span>
+              <span className="text-xs font-semibold text-muted-foreground">Category:</span>
               <select
                 value={selectedCategory}
                 onChange={(e) => setSelectedCategory(e.target.value as TaskType | 'all')}
-                className="px-3 py-1.5 rounded-xl border border-border dark:border-border bg-background dark:bg-card text-xs font-bold text-foreground dark:text-white"
+                className="px-3 py-1.5 rounded-xl border border-border bg-background text-xs font-bold text-foreground"
               >
                 <option value="all">All Categories</option>
                 <option value="feeding">Feeding</option>
                 <option value="water">Water Refresh</option>
                 <option value="medication">Medication</option>
                 <option value="grooming">Grooming</option>
-                <option value="exercise">Exercise & Walk</option>
+                <option value="exercise">Exercise &amp; Walk</option>
                 <option value="weight-check">Weight Check</option>
                 <option value="vaccination">Vaccination</option>
                 <option value="vet-appointment">Veterinary Visit</option>
@@ -307,21 +338,22 @@ export default function CareSchedulePage() {
 
         {/* Task Cards List */}
         {filteredTasks.length === 0 ? (
-          <div className="rounded-3xl border border-dashed border-border dark:border-border bg-card dark:bg-card p-12 text-center space-y-4 shadow-sm">
+          <div className="rounded-3xl border border-dashed border-border bg-card p-12 text-center space-y-4 shadow-sm">
             <div className="size-16 rounded-full bg-brand-sage/10 text-brand-accent flex items-center justify-center mx-auto">
               <Calendar className="size-8" />
             </div>
             <div>
-              <h3 className="font-display text-xl font-bold text-foreground dark:text-white">
+              <h3 className="font-display text-xl font-bold text-foreground">
                 Walang naka-schedule na task!
               </h3>
-              <p className="text-sm text-muted-foreground dark:text-muted-foreground max-w-md mx-auto mt-1">
+              <p className="text-sm text-muted-foreground max-w-md mx-auto mt-1">
                 Lahat ng reminders ay natapos na o wala pang naka-schedule sa napiling filter.
               </p>
             </div>
             <button
+              type="button"
               onClick={() => setIsAddModalOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl bg-brand-sage px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-brand-sage/90 transition"
+              className="inline-flex items-center gap-2 rounded-xl bg-brand-sage px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-brand-sage/90 transition cursor-pointer"
             >
               <Plus className="size-4" />
               <span>Mag-schedule ng Task</span>
@@ -339,37 +371,38 @@ export default function CareSchedulePage() {
                   key={task.id}
                   className={`relative rounded-2xl border p-5 transition flex flex-col justify-between shadow-2xs ${
                     task.completed
-                      ? 'border-border dark:border-border bg-muted/60 dark:bg-card/40 opacity-75'
-                      : 'border-border dark:border-border bg-card dark:bg-card hover:border-brand-sage/60 hover:shadow-md'
+                      ? 'border-border bg-muted/60 dark:bg-card/40 opacity-75'
+                      : 'border-border bg-card hover:border-brand-sage/60 hover:shadow-md'
                   }`}
                 >
                   <div className="space-y-3">
-                    {/* Top Row: Category badge & Actions */}
+                    {/* Top Row: Category badge & Delete */}
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold ${cfg.badgeBg} ${cfg.badgeText}`}>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold ${cfg.badgeBg} ${cfg.badgeText}`}
+                        >
                           <Icon className="size-3.5" />
                           <span>{cfg.label}</span>
                         </span>
 
                         {task.frequency !== 'once' && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted dark:bg-card text-[10px] font-semibold text-muted-foreground dark:text-muted-foreground">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-muted text-[10px] font-semibold text-muted-foreground">
                             <Repeat className="size-2.5" />
                             <span className="capitalize">{task.frequency}</span>
                           </span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(task.id, task.title)}
-                          className="size-7 rounded-lg text-muted-foreground hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center transition"
-                          title="Delete task"
-                        >
-                          <Trash2 className="size-3.5" />
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(task.id, task.title)}
+                        className="size-7 rounded-lg text-muted-foreground hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center transition cursor-pointer"
+                        title="Delete task"
+                        aria-label={`Delete ${task.title}`}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
                     </div>
 
                     {/* Title & Notes */}
@@ -377,65 +410,109 @@ export default function CareSchedulePage() {
                       <h3
                         className={`text-base font-bold leading-snug ${
                           task.completed
-                            ? 'line-through text-muted-foreground dark:text-muted-foreground'
-                            : 'text-foreground dark:text-white'
+                            ? 'line-through text-muted-foreground'
+                            : 'text-foreground'
                         }`}
                       >
                         {task.title}
                       </h3>
                       {task.notes && (
-                        <p className="text-xs text-muted-foreground dark:text-muted-foreground mt-1 line-clamp-2">
+                        <p className="text-xs text-muted-foreground mt-1 line-clamp-2">
                           {task.notes}
                         </p>
                       )}
                     </div>
 
                     {/* Pet & Due Metadata */}
-                    <div className="pt-2 border-t border-border dark:border-border space-y-1.5 text-xs text-muted-foreground dark:text-muted-foreground">
-                      <div className="flex items-center justify-between">
+                    <div className="pt-2 border-t border-border space-y-1.5 text-xs text-muted-foreground">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="flex items-center gap-1.5 font-medium">
                           <Clock className="size-3.5 text-brand-accent" />
-                          <span>{formatDate(task.dueDate)} • {formatTime(task.time)}</span>
+                          <span>
+                            {formatDate(task.dueDate)} • {formatTime(task.time)}
+                          </span>
                         </span>
 
                         {associatedPet && (
-                          <span className="font-bold text-foreground dark:text-white flex items-center gap-1">
-                            <span>{associatedPet.avatarEmoji}</span>
+                          <span className="font-bold text-foreground flex items-center gap-1.5">
+                            <PetAvatar
+                              avatarUrl={associatedPet.avatarUrl}
+                              avatarEmoji={associatedPet.avatarEmoji}
+                              species={associatedPet.species}
+                              name={associatedPet.name}
+                              size="xs"
+                            />
                             <span>{associatedPet.name}</span>
                           </span>
                         )}
                       </div>
 
+                      {!task.completed && task.snoozedUntil && (
+                        <div className="inline-flex items-center gap-1 rounded-md bg-amber-50 dark:bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                          <BellOff className="size-3" />
+                          <span>
+                            Snoozed until {formatDate(task.snoozedUntil)} •{' '}
+                            {formatTime(task.snoozedUntil)}
+                          </span>
+                        </div>
+                      )}
+
                       {task.assignedTo && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground dark:text-muted-foreground">
-                          <User className="size-3 text-muted-foreground" />
-                          <span>Assigned to: <strong className="text-foreground dark:text-white">{task.assignedTo}</strong></span>
+                        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <User className="size-3" />
+                          <span>
+                            Assigned to: <strong className="text-foreground">{task.assignedTo}</strong>
+                          </span>
                         </div>
                       )}
 
                       {task.completed && task.completedBy && (
-                        <div className="rounded-lg bg-emerald-50 dark:bg-emerald-500/15 dark:bg-emerald-950/40 p-2 text-[11px] text-emerald-800 dark:text-emerald-300 dark:text-emerald-300 font-medium flex items-center gap-1.5">
+                        <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/40 p-2 text-[11px] text-emerald-800 dark:text-emerald-300 font-medium flex items-center gap-1.5">
                           <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-300 shrink-0" />
-                          <span>Completed by <strong>{task.completedBy}</strong></span>
+                          <span>
+                            Completed by <strong>{task.completedBy}</strong>
+                          </span>
                         </div>
                       )}
                     </div>
                   </div>
 
-                  {/* Completion Action Button */}
-                  <div className="mt-4 pt-3 border-t border-border dark:border-border">
+                  {/* Completion & Snooze Action Buttons */}
+                  <div className="mt-4 pt-3 border-t border-border space-y-2">
                     <button
                       type="button"
                       onClick={() => handleToggleComplete(task)}
-                      className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition shadow-xs ${
+                      className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer ${
                         task.completed
-                          ? 'border border-border dark:border-border bg-card dark:bg-card text-muted-foreground dark:text-muted-foreground hover:bg-muted'
+                          ? 'border border-border bg-card text-muted-foreground hover:bg-muted'
                           : 'bg-brand-sage text-white hover:bg-brand-sage/90 active:scale-[0.99]'
                       }`}
                     >
                       <CheckCircle2 className="size-4" />
                       <span>{task.completed ? 'Mark as Incomplete' : 'Mark as Completed'}</span>
                     </button>
+
+                    {!task.completed && (
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-muted-foreground font-medium">Snooze:</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleSnoozeHours(task.id, 1)}
+                            className="rounded-lg border border-border bg-background px-2.5 py-1 font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition cursor-pointer"
+                          >
+                            +1 hour
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSnoozeTomorrow(task.id)}
+                            className="rounded-lg border border-border bg-background px-2.5 py-1 font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition cursor-pointer"
+                          >
+                            Tomorrow 9 AM
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )
@@ -456,4 +533,3 @@ export default function CareSchedulePage() {
     </div>
   )
 }
-

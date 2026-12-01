@@ -8,6 +8,21 @@ import type {
   ChatAction,
 } from '../types'
 
+export type MealieDailyContext = {
+  todayCalories: number
+  dailyCalorieTarget: number
+  remainingCalories: number
+  todayWaterMl: number
+  waterGoalMl: number
+  todayMeals: {
+    foodName: string
+    portion: number
+    unit: string
+    calories: number
+    timestamp: string
+  }[]
+}
+
 const API_BASE = '/api'
 
 async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
@@ -158,7 +173,8 @@ export const api = {
     message: string,
     history?: { role: string; text?: string; content?: string }[],
     pet?: Partial<Pet>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    dailyContext?: MealieDailyContext
   ) =>
     request<{
       reply: string
@@ -166,17 +182,24 @@ export const api = {
       timestamp: string
     }>('/ai/chat', {
       method: 'POST',
-      body: JSON.stringify({ message, history, pet }),
+      body: JSON.stringify({
+        message,
+        history,
+        pet,
+        ...(dailyContext ? { dailyContext } : {}),
+      }),
       signal,
     }),
 
-  // Streaming Server-side Gemini AI Chat Proxy (SSE)
+  // Streaming Server-side Gemini AI Chat Proxy (SSE, supports optional multimodal image attachment)
   chatGeminiProxyStream: async (
     message: string,
     history: { role: string; text?: string; content?: string }[] | undefined,
     pet: Partial<Pet> | undefined,
     onChunk: (chunk: string) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    image?: { imageBase64: string; imageMimeType: string },
+    dailyContext?: MealieDailyContext
   ): Promise<{ reply: string; timestamp: string }> => {
     const res = await fetch(`${API_BASE}/ai/chat`, {
       method: 'POST',
@@ -184,7 +207,14 @@ export const api = {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
       },
-      body: JSON.stringify({ message, history, pet, stream: true }),
+      body: JSON.stringify({
+        message,
+        history,
+        pet,
+        stream: true,
+        ...(dailyContext ? { dailyContext } : {}),
+        ...(image ? { imageBase64: image.imageBase64, imageMimeType: image.imageMimeType } : {}),
+      }),
       signal,
     })
 
@@ -261,6 +291,18 @@ export const api = {
 
     return { reply: fullText, timestamp }
   },
+
+  // Server-side Audio Transcription Fallback (Gemini)
+  transcribeAudio: (
+    audioBase64: string,
+    mimeType: string,
+    signal?: AbortSignal
+  ) =>
+    request<{ transcript: string }>('/ai/transcribe', {
+      method: 'POST',
+      body: JSON.stringify({ audioBase64, mimeType }),
+      signal,
+    }),
 
   // Server-side Gemini Multimodal Scanner Proxy
   scanLabelProxy: (

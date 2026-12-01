@@ -6,6 +6,7 @@ import {
   Cat,
   ArrowUpDown,
   RotateCcw,
+  Sparkles,
 } from 'lucide-react'
 import type { Species, FoodCategory, LifeStage } from '../../types'
 
@@ -71,6 +72,83 @@ export default function FoodFilterBar({
     { id: 'senior', label: 'Senior' },
   ]
 
+  const quickChips: Array<{
+    id: string
+    label: string
+    isActive: boolean
+    onToggle: () => void
+  }> = [
+    {
+      id: 'all-pets',
+      label: '🐾 All Pets',
+      isActive:
+        filters.species === 'all' &&
+        filters.category === 'all' &&
+        filters.lifeStage === 'all' &&
+        filters.sortBy === 'featured',
+      onToggle: onReset,
+    },
+    {
+      id: 'all-dogs',
+      label: '🐶 All Dogs',
+      isActive: filters.species === 'dog',
+      onToggle: () =>
+        onFilterChange({ ...filters, species: filters.species === 'dog' ? 'all' : 'dog' }),
+    },
+    {
+      id: 'all-cats',
+      label: '🐱 All Cats',
+      isActive: filters.species === 'cat',
+      onToggle: () =>
+        onFilterChange({ ...filters, species: filters.species === 'cat' ? 'all' : 'cat' }),
+    },
+    {
+      id: 'kibble',
+      label: '🥣 Dry Kibble',
+      isActive: filters.category === 'dry',
+      onToggle: () =>
+        onFilterChange({ ...filters, category: filters.category === 'dry' ? 'all' : 'dry' }),
+    },
+    {
+      id: 'wet',
+      label: '🥫 Wet Food',
+      isActive: filters.category === 'wet',
+      onToggle: () =>
+        onFilterChange({ ...filters, category: filters.category === 'wet' ? 'all' : 'wet' }),
+    },
+    {
+      id: 'treats',
+      label: '🦴 Treats',
+      isActive: filters.category === 'treat',
+      onToggle: () =>
+        onFilterChange({ ...filters, category: filters.category === 'treat' ? 'all' : 'treat' }),
+    },
+    {
+      id: 'young',
+      label: '🍼 Puppy / Kitten',
+      isActive: filters.lifeStage === 'puppy' || filters.lifeStage === 'kitten',
+      onToggle: () => {
+        const nextStage: 'all' | LifeStage =
+          filters.lifeStage === 'puppy' || filters.lifeStage === 'kitten'
+            ? 'all'
+            : filters.species === 'cat'
+              ? 'kitten'
+              : 'puppy'
+        onFilterChange({ ...filters, lifeStage: nextStage })
+      },
+    },
+    {
+      id: 'best-value',
+      label: '₱ Best Value',
+      isActive: filters.sortBy === 'value-asc',
+      onToggle: () =>
+        onFilterChange({
+          ...filters,
+          sortBy: filters.sortBy === 'value-asc' ? 'featured' : 'value-asc',
+        }),
+    },
+  ]
+
   return (
     <div className="bg-card rounded-2xl shadow-sm border border-border/70 p-4 sm:p-6 mb-8 transition-all">
       {/* Top row: Search and Sort */}
@@ -83,13 +161,14 @@ export default function FoodFilterBar({
             value={filters.search}
             onChange={(e) => onFilterChange({ ...filters, search: e.target.value })}
             placeholder="Search by product name, brand, or ingredients..."
-            className="w-full pl-10 pr-9 py-2.5 text-sm bg-background border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-sage/40 focus:border-brand-sage text-foreground placeholder-stone-400 transition-colors"
+            className="w-full pl-10 pr-9 py-2.5 text-sm bg-background border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-sage/40 focus:border-brand-sage text-foreground placeholder:text-muted-foreground transition-colors"
           />
           {filters.search && (
             <button
+              type="button"
               onClick={() => onFilterChange({ ...filters, search: '' })}
               aria-label="Clear search text"
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-muted-foreground p-0.5 rounded-full hover:bg-accent"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5 rounded-full hover:bg-accent cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -119,6 +198,31 @@ export default function FoodFilterBar({
             </select>
 
           </div>
+        </div>
+      </div>
+
+      {/* Quick Filter Chips Strip right below search bar */}
+      <div className="pt-3.5 pb-1">
+        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+          <Sparkles className="size-3.5 text-brand-accent" />
+          <span>Quick Filter Chips</span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {quickChips.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={chip.onToggle}
+              aria-pressed={chip.isActive}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+                chip.isActive
+                  ? 'border-brand-sage bg-brand-sage text-white shadow-xs'
+                  : 'border-border bg-background text-foreground/80 hover:border-brand-sage/60 hover:bg-muted'
+              }`}
+            >
+              {chip.label}
+            </button>
+          ))}
         </div>
       </div>
 

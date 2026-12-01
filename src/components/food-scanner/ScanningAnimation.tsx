@@ -151,13 +151,15 @@ export default function ScanningAnimation({
           <div className="absolute bottom-3 right-3 h-6 w-6 border-b-2 border-r-2 border-emerald-400" />
         </div>
 
-        {/* Animated Laser Scanning Beam */}
+        {/* Animated Laser Scanning Beam + Sweep */}
         <div
-          className="pointer-events-none absolute left-0 right-0 h-1 bg-gradient-to-r from-transparent via-emerald-400 to-transparent shadow-[0_0_18px_6px_rgba(52,211,153,0.7)]"
+          className="scan-laser-beam pointer-events-none absolute left-0 right-0 h-1 bg-gradient-to-r from-transparent via-emerald-400 to-transparent shadow-[0_0_20px_7px_rgba(52,211,153,0.75)]"
           style={{
             animation: 'scan-laser 1.8s ease-in-out infinite alternate',
           }}
-        />
+        >
+          <div className="h-10 -translate-y-5 bg-gradient-to-b from-transparent via-emerald-400/20 to-transparent" />
+        </div>
 
         {/* Floating Live Detection Status Badges */}
         <div className="pointer-events-none absolute top-4 left-4 right-4 flex flex-wrap gap-2 text-[11px]">
@@ -185,7 +187,14 @@ export default function ScanningAnimation({
           <span>Analysis Progress</span>
           <span>{progress}%</span>
         </div>
-        <div className="h-2.5 w-full overflow-hidden rounded-full bg-brand-dark/10">
+        <div
+          role="progressbar"
+          aria-label="Food label analysis progress"
+          aria-valuenow={progress}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="h-2.5 w-full overflow-hidden rounded-full bg-brand-dark/10"
+        >
           <div
             className="h-full rounded-full bg-brand-sage transition-all duration-300 ease-out"
             style={{ width: `${progress}%` }}
@@ -247,6 +256,12 @@ export default function ScanningAnimation({
         @keyframes scan-laser {
           0% { top: 4%; }
           100% { top: 92%; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .scan-laser-beam {
+            animation: none !important;
+            top: 48% !important;
+          }
         }
       `}</style>
     </div>

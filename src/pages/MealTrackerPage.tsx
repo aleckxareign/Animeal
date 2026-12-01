@@ -2,7 +2,6 @@ import { useState } from 'react'
 import {
   Sparkles,
   Heart,
-  Utensils,
 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import { getGreeting } from '../utils/formatters'
@@ -158,17 +157,6 @@ export default function MealTrackerPage() {
             onOpenFeedModal={() => setIsFeedModalOpen(true)}
           />
         </div>
-      </div>
-
-      {/* Floating Action Button for mobile quick feeding */}
-      <div className="fixed bottom-6 right-6 z-40 sm:hidden">
-        <button
-          onClick={() => setIsFeedModalOpen(true)}
-          className="flex h-14 w-14 items-center justify-center rounded-full bg-brand-sage text-white shadow-xl hover:bg-brand-sage/90 active:scale-95 transition"
-          aria-label="Feed pet"
-        >
-          <Utensils className="h-6 w-6" />
-        </button>
       </div>
 
       {/* MODALS */}

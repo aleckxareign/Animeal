@@ -17,6 +17,7 @@ import { api } from '../../services/api'
 import { runLocalOcr, warmOcrWorker } from '../../services/ocr'
 import { supabaseStorage } from '../../services/supabase-storage'
 import { useToast } from '../../context/ToastContext'
+import { useAuth } from '../../context/AuthContext'
 import { sanitizeScannedNutrition } from '../../utils/calories'
 import { parseNutritionFromOcrText } from '../../utils/ocr-parser'
 
@@ -59,6 +60,8 @@ export default function ScannerUpload({
   const [isCapturing, setIsCapturing] = useState(false)
   const [isAnalyzing, setIsAnalyzing] = useState(false)
   const { addToast } = useToast()
+  const { user } = useAuth()
+  const userId = user?.id ?? null
 
   const cameraInputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -496,7 +499,7 @@ export default function ScannerUpload({
 
       // Upload compressed image to Supabase Storage in the background (never blocks results)
       void supabaseStorage
-        .uploadImage(blob, 'food-labels', 'scans')
+        .uploadImage(blob, 'food-scans', userId || 'scans')
         .then((cloudUrl) => {
           if (!abortController?.signal.aborted && cloudUrl && /^https?:\/\//.test(cloudUrl)) {
             onImageUploaded?.(cloudUrl, scanId)
@@ -506,21 +509,6 @@ export default function ScannerUpload({
 
       const petSpecies = activePet?.species || 'dog'
       const fallbackName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ') || 'Scanned Food'
-      const petProfile = activePet
-        ? {
-            name: activePet.name,
-            species: activePet.species,
-            breed: activePet.breed || 'Pet',
-            ageMonths: (activePet.age || 1) * 12,
-            weightKg: activePet.weight || 10,
-            lifeStage: activePet.lifeStage,
-            neutered: activePet.neutered,
-            dailyCalorieTarget: activePet.dailyCalorieTarget,
-            dietaryPreference: activePet.dietaryPreference,
-            preferredFoods: activePet.preferredFoods,
-            avoidedFoods: activePet.avoidedFoods,
-          }
-        : null
 
       let scanRes: Partial<ScanResult> | null = null
       let proxyErrorMsg: string | null = null
@@ -755,12 +743,12 @@ export default function ScannerUpload({
             </div>
             <div>
               <h2 className="text-lg font-bold text-foreground">Upload Label Image</h2>
-              <p className="mt-1 text-sm text-foreground/70">
-                Drag & drop your food label photo here, or browse files
+              <p className="mt-1 text-sm font-medium text-foreground/75">
+                Drop pet food packaging photo here...
               </p>
             </div>
-            <p className="text-xs text-foreground/50">
-              Supports JPG, PNG, WebP up to 15MB
+            <p className="text-xs text-muted-foreground">
+              or click to browse JPG, PNG, WebP up to 15MB
             </p>
           </div>
 

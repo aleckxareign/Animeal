@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { X, Sparkles, Dog, Cat, Check, Heart, ChevronRight, ChevronLeft } from 'lucide-react'
+import { X, Sparkles, Dog, Cat, Check, Heart, ChevronRight, ChevronLeft, Plus } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { useToast } from '../../context/ToastContext'
 import { getBreeds } from '../../data/breeds'
@@ -15,11 +15,28 @@ type PetOnboardingModalProps = {
   isInitial?: boolean
 }
 
-const SEX_OPTIONS: { value: 'male' | 'female' | 'unknown'; label: string }[] = [
+const SEX_OPTIONS: { value: 'male' | 'female'; label: string }[] = [
   { value: 'male', label: '♂ Male' },
   { value: 'female', label: '♀ Female' },
-  { value: 'unknown', label: 'Not Specified' },
 ]
+
+function mergePreferredFoods(customList: string[], textInput: string): string[] {
+  const seen = new Set<string>()
+  const merged: string[] = []
+  const rawItems = [
+    ...customList,
+    ...textInput.split(',').map((s) => s.trim()),
+  ]
+  for (const item of rawItems) {
+    if (!item) continue
+    const key = item.toLowerCase()
+    if (!seen.has(key)) {
+      seen.add(key)
+      merged.push(item)
+    }
+  }
+  return merged
+}
 
 export default function PetOnboardingModal({
   isOpen,
@@ -39,10 +56,13 @@ export default function PetOnboardingModal({
   const [ageUnit, setAgeUnit] = useState<'years' | 'months'>('years')
   const [weight, setWeight] = useState<string>('5')
   const [neutered, setNeutered] = useState<boolean>(true)
-  const [sex, setSex] = useState<'male' | 'female' | 'unknown'>('unknown')
+  const [sex, setSex] = useState<'male' | 'female'>('male')
   const [avatarEmoji, setAvatarEmoji] = useState(defaultDogAvatar.emoji)
   const [avatarUrl, setAvatarUrl] = useState<string | undefined>(defaultDogAvatar.url)
   const [dietaryPreference, setDietaryPreference] = useState<DietaryPreference>('any')
+  const [customDietFoods, setCustomDietFoods] = useState<string[]>([])
+  const [isAddingDietFood, setIsAddingDietFood] = useState(false)
+  const [newDietFoodInput, setNewDietFoodInput] = useState('')
   const [preferredFoodsText, setPreferredFoodsText] = useState('')
   const [avoidedFoodsText, setAvoidedFoodsText] = useState('')
 
@@ -52,13 +72,43 @@ export default function PetOnboardingModal({
   const ageInMonths = ageUnit === 'years' ? parsedAge * 12 : parsedAge
   const lifeStage: LifeStage = suggestLifeStage(species, ageInMonths)
   const parsedWeight = parseFloat(weight) || 1
-  const estimatedCalories = calculateDailyCalories(parsedWeight, species, lifeStage, neutered)
+  const effectiveNeutered = sex === 'male' ? neutered : false
+  const estimatedCalories = calculateDailyCalories(parsedWeight, species, lifeStage, effectiveNeutered)
   const estimatedWater = calculateWaterGoal(parsedWeight)
   const breeds = getBreeds(species)
   const quickBreeds =
     species === 'dog'
       ? ['Aspin (Asong Pinoy)', 'Shih Tzu', 'Golden Retriever', 'Poodle']
       : ['Puspin (Pusang Pinoy)', 'Persian', 'British Shorthair', 'Siamese']
+
+  const handleAddCustomDietFood = () => {
+    const trimmed = newDietFoodInput.trim()
+    if (!trimmed) {
+      setIsAddingDietFood(false)
+      return
+    }
+    const itemsToAdd = trimmed
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    setCustomDietFoods((prev) => {
+      const existing = new Set(prev.map((item) => item.toLowerCase()))
+      const next = [...prev]
+      for (const item of itemsToAdd) {
+        if (!existing.has(item.toLowerCase())) {
+          existing.add(item.toLowerCase())
+          next.push(item)
+        }
+      }
+      return next
+    })
+    setNewDietFoodInput('')
+    setIsAddingDietFood(false)
+  }
+
+  const handleRemoveCustomDietFood = (foodToRemove: string) => {
+    setCustomDietFoods((prev) => prev.filter((item) => item !== foodToRemove))
+  }
 
   const handleSpeciesChange = (newSpecies: Species) => {
     const prevSamples = getSampleAvatars(species)
@@ -81,6 +131,7 @@ export default function PetOnboardingModal({
     if (!name.trim()) return
 
     const finalAge = ageUnit === 'years' ? parsedAge : Number((parsedAge / 12).toFixed(1))
+    const mergedPreferredFoods = mergePreferredFoods(customDietFoods, preferredFoodsText)
 
     addPet({
       name: name.trim(),
@@ -88,15 +139,13 @@ export default function PetOnboardingModal({
       breed: breed.trim() || (species === 'dog' ? 'Aspin (Asong Pinoy)' : 'Puspin (Pusang Pinoy)'),
       weight: Math.max(0.1, parsedWeight),
       age: Math.max(0.1, finalAge),
-      neutered,
+      neutered: effectiveNeutered,
       sex,
       lifeStage,
       avatarEmoji,
       avatarUrl,
       dietaryPreference,
-      ...(preferredFoodsText.trim()
-        ? { preferredFoods: preferredFoodsText.split(',').map((s) => s.trim()).filter(Boolean) }
-        : {}),
+      ...(mergedPreferredFoods.length > 0 ? { preferredFoods: mergedPreferredFoods } : {}),
       ...(avoidedFoodsText.trim()
         ? { avoidedFoods: avoidedFoodsText.split(',').map((s) => s.trim()).filter(Boolean) }
         : {}),
@@ -326,7 +375,7 @@ export default function PetOnboardingModal({
                 <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-foreground/70">
                   Sex (Gender)
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2.5">
                   {SEX_OPTIONS.map((opt) => (
                     <button
                       key={opt.value}
@@ -345,49 +394,51 @@ export default function PetOnboardingModal({
                 </div>
               </div>
 
-              <div>
-                <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-foreground/70">
-                  Is {name || 'your pet'} Neutered / Spayed (Kapon)?
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setNeutered(true)}
-                    aria-pressed={neutered}
-                    className={`flex items-center justify-center gap-2 rounded-xl border p-3 text-sm font-semibold transition cursor-pointer ${
-                      neutered
-                        ? 'border-brand-sage bg-brand-sage/15 text-brand-accent ring-2 ring-brand-sage/30'
-                        : 'border-foreground/15 bg-card text-foreground/70 hover:border-foreground/30'
-                    }`}
-                  >
-                    <Check className="h-4 w-4" />
-                    <span>Yes, Neutered / Kapon</span>
-                  </button>
+              {sex === 'male' && (
+                <div>
+                  <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-foreground/70">
+                    Is {name || 'your pet'} Neutered (Kapon)?
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setNeutered(true)}
+                      aria-pressed={neutered}
+                      className={`flex items-center justify-center gap-2 rounded-xl border p-3 text-sm font-semibold transition cursor-pointer ${
+                        neutered
+                          ? 'border-brand-sage bg-brand-sage/15 text-brand-accent ring-2 ring-brand-sage/30'
+                          : 'border-foreground/15 bg-card text-foreground/70 hover:border-foreground/30'
+                      }`}
+                    >
+                      <Check className="h-4 w-4" />
+                      <span>Yes, Neutered / Kapon</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setNeutered(false)}
-                    aria-pressed={!neutered}
-                    className={`flex items-center justify-center gap-2 rounded-xl border p-3 text-sm font-semibold transition cursor-pointer ${
-                      !neutered
-                        ? 'border-brand-sage bg-brand-sage/15 text-brand-accent ring-2 ring-brand-sage/30'
-                        : 'border-foreground/15 bg-card text-foreground/70 hover:border-foreground/30'
-                    }`}
-                  >
-                    <span>No, Intact</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setNeutered(false)}
+                      aria-pressed={!neutered}
+                      className={`flex items-center justify-center gap-2 rounded-xl border p-3 text-sm font-semibold transition cursor-pointer ${
+                        !neutered
+                          ? 'border-brand-sage bg-brand-sage/15 text-brand-accent ring-2 ring-brand-sage/30'
+                          : 'border-foreground/15 bg-card text-foreground/70 hover:border-foreground/30'
+                      }`}
+                    >
+                      <span>No, Intact</span>
+                    </button>
+                  </div>
+                  <p className="mt-1.5 text-xs text-foreground/60">
+                    Neutered pets require ~15–20% fewer calories to maintain healthy weight.
+                  </p>
                 </div>
-                <p className="mt-1.5 text-xs text-foreground/60">
-                  Neutered pets require ~15–20% fewer calories to maintain healthy weight.
-                </p>
-              </div>
+              )}
 
               {/* Dietary Preferences (Optional) */}
               <div className="space-y-3 rounded-2xl border border-foreground/10 bg-background/35 p-4">
                 <label className="block text-xs font-bold uppercase tracking-wider text-foreground/70">
                   Diet Preference <span className="font-normal normal-case text-foreground/50">(optional)</span>
                 </label>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {([
                     { value: 'any', label: '🍽️ Any' },
                     { value: 'dry_only', label: '🥣 Dry Only' },
@@ -409,7 +460,73 @@ export default function PetOnboardingModal({
                       {opt.label}
                     </button>
                   ))}
+
+                  {customDietFoods.map((food) => (
+                    <span
+                      key={food}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-brand-sage bg-brand-sage/15 px-2.5 py-1.5 text-xs font-semibold text-brand-accent ring-1 ring-brand-sage/30"
+                    >
+                      <span>🐾 {food}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveCustomDietFood(food)}
+                        aria-label={`Remove ${food}`}
+                        className="rounded-full p-0.5 hover:bg-brand-sage/20 cursor-pointer"
+                      >
+                        <X className="size-3" />
+                      </button>
+                    </span>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={() => setIsAddingDietFood((prev) => !prev)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-dashed border-brand-sage/50 bg-card px-2.5 py-1.5 text-xs font-semibold text-brand-accent hover:bg-brand-sage/10 transition cursor-pointer"
+                  >
+                    <Plus className="size-3.5" />
+                    <span>Add</span>
+                  </button>
                 </div>
+
+                {isAddingDietFood && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={newDietFoodInput}
+                      onChange={(e) => setNewDietFoodInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          handleAddCustomDietFood()
+                        } else if (e.key === 'Escape') {
+                          setIsAddingDietFood(false)
+                        }
+                      }}
+                      placeholder="Type food preference (e.g. Boiled Egg, Salmon)"
+                      aria-label="Custom diet food text"
+                      autoFocus
+                      className="flex-1 rounded-lg border border-brand-sage/50 bg-card px-3 py-1.5 text-xs text-foreground placeholder:text-foreground/40 focus:border-brand-sage focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomDietFood}
+                      className="rounded-lg bg-brand-sage px-3 py-1.5 text-xs font-bold text-white hover:bg-brand-sage/90 cursor-pointer"
+                    >
+                      Add
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewDietFoodInput('')
+                        setIsAddingDietFood(false)
+                      }}
+                      aria-label="Cancel custom food"
+                      className="rounded-lg border border-border px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted cursor-pointer"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div>
@@ -464,15 +581,13 @@ export default function PetOnboardingModal({
                       <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold capitalize text-muted-foreground">
                         {lifeStage}
                       </span>
-                      {sex !== 'unknown' && (
-                        <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold capitalize text-muted-foreground">
-                          {sex}
-                        </span>
-                      )}
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold capitalize text-muted-foreground">
+                        {sex}
+                      </span>
                     </div>
                     <p className="mt-0.5 text-xs text-foreground/75">
-                      {breed || (species === 'dog' ? 'Aspin' : 'Puspin')} • {ageValue} {ageUnit} • {parsedWeight} kg •{' '}
-                      {neutered ? 'Neutered' : 'Intact'}
+                      {breed || (species === 'dog' ? 'Aspin' : 'Puspin')} • {ageValue} {ageUnit} • {parsedWeight} kg
+                      {sex === 'male' ? ` • ${neutered ? 'Neutered' : 'Intact'}` : ''}
                     </p>
                   </div>
                 </div>

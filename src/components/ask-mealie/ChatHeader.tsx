@@ -1,4 +1,5 @@
-import { Sparkles, RotateCcw, HeartHandshake } from 'lucide-react'
+import { Sparkles, SquarePen, HeartHandshake } from 'lucide-react'
+import PetAvatar from '../meal-tracker/PetAvatar'
 import type { Pet } from '../../types'
 
 type ChatHeaderProps = {
@@ -6,7 +7,10 @@ type ChatHeaderProps = {
   pets: Pet[]
   onSelectPet: (petId: string) => void
   onClearChat: () => void
-  onOpenVetModal?: () => void
+  dailySummary?: {
+    todayCalories: number
+    targetCalories: number
+  } | null
 }
 
 export default function ChatHeader({
@@ -14,77 +18,98 @@ export default function ChatHeader({
   pets,
   onSelectPet,
   onClearChat,
+  dailySummary,
 }: ChatHeaderProps) {
   return (
-    <div className="border-b border-foreground/10 bg-card/95 px-4 py-3.5 backdrop-blur-md sm:px-6">
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center sm:justify-between">
-        {/* Left: Mealie Avatar & Titles */}
-        <div className="flex items-center gap-3">
-          <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-brand-cream ring-2 ring-brand-sage/20 shadow-xs">
+    <header className="shrink-0 border-b border-border/60 bg-background/85 backdrop-blur-md px-4 sm:px-6 py-2.5">
+      <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-3">
+        {/* Left: Compact Mealie Identity */}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="relative flex size-9 shrink-0 items-center justify-center rounded-full bg-brand-cream ring-1 ring-brand-sage/30 shadow-2xs">
             <img
               src="/images/logo-only.svg"
               alt="Mealie Avatar"
-              className="h-8 w-8 object-contain"
+              className="size-6 object-contain"
               onError={(e) => {
-                // fallback to emoji icon if svg fails
                 e.currentTarget.style.display = 'none'
                 const parent = e.currentTarget.parentElement
                 if (parent) {
-                  parent.innerHTML = '<span class="text-2xl">🐱</span>'
+                  parent.innerHTML = '<span class="text-lg">🐾</span>'
                 }
               }}
             />
-            {/* Green Online status badge */}
-            <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
+            <span className="absolute -bottom-0.5 -right-0.5 flex size-3 items-center justify-center">
+              <span className="inline-flex size-2.5 rounded-full border-2 border-background bg-emerald-500" />
             </span>
           </div>
 
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-lg font-bold text-foreground sm:text-xl">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-foreground truncate">
                 Ask Mealie
               </h1>
-              <span className="inline-flex items-center gap-1 rounded-full bg-brand-sage/10 px-2 py-0.5 text-[11px] font-semibold text-brand-accent">
-                <Sparkles size={11} /> AI Online
+              <span className="hidden xs:inline-flex items-center gap-1 rounded-full bg-brand-sage/10 px-2 py-0.5 text-[10px] font-semibold text-brand-accent">
+                <Sparkles className="size-2.5" />
+                Pet Nutrition AI
               </span>
             </div>
-            <p className="text-xs text-foreground/70 sm:text-xs">
-              AI Pet Care & Nutrition Assistant (English & Taglish)
+            <p className="hidden sm:block text-[11px] text-muted-foreground truncate">
+              Personalized English &amp; Taglish nutrition guidance
             </p>
           </div>
         </div>
 
-        {/* Right: Active Pet Context Pill & Actions */}
-        <div className="flex flex-wrap items-center gap-2 sm:self-center">
-          {/* Active Pet Selector */}
+        {/* Right: Active Pet Pill & New Chat */}
+        <div className="flex shrink-0 items-center gap-2">
           {pets.length > 0 ? (
-            <label className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              Advising for:
-              <select aria-label="Select pet to advise" value={activePet?.id || ''} onChange={(event) => onSelectPet(event.target.value)} className="w-full sm:w-auto sm:max-w-64">
-                <option value="" disabled>Select a pet</option>
-                {pets.map((pet) => <option key={pet.id} value={pet.id}>{pet.name} - {pet.weight} kg</option>)}
+            <div className="inline-flex items-center gap-2 rounded-full border border-border/80 bg-card px-2.5 py-1 shadow-2xs">
+              <PetAvatar
+                avatarUrl={activePet?.avatarUrl}
+                avatarEmoji={activePet?.avatarEmoji}
+                species={activePet?.species}
+                name={activePet?.name}
+                size="xs"
+              />
+              <select
+                aria-label="Select pet to advise"
+                value={activePet?.id || ''}
+                onChange={(event) => onSelectPet(event.target.value)}
+                className="max-w-[9.5rem] sm:max-w-[13rem] truncate bg-transparent pr-1 text-xs font-semibold text-foreground focus:outline-none cursor-pointer"
+              >
+                <option value="" disabled>
+                  Select a pet
+                </option>
+                {pets.map((pet) => (
+                  <option key={pet.id} value={pet.id}>
+                    {pet.name} • {pet.weight} kg
+                  </option>
+                ))}
               </select>
-            </label>
+              {dailySummary && dailySummary.targetCalories > 0 && (
+                <span className="hidden md:inline-flex items-center rounded-full bg-brand-sage/10 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-brand-accent">
+                  {dailySummary.todayCalories}/{dailySummary.targetCalories} kcal
+                </span>
+              )}
+            </div>
           ) : (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <HeartHandshake size={16} /> General Pet Mode
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground">
+              <HeartHandshake className="size-3.5 text-brand-sage" />
+              <span>General Pet Mode</span>
             </div>
           )}
 
-          {/* Clear Chat Button */}
           <button
             type="button"
             onClick={onClearChat}
-            className="flex items-center gap-1.5 rounded-xl border border-foreground/10 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground/70 transition-colors hover:bg-brand-alert/10 hover:border-brand-alert/30 hover:text-destructive focus:outline-none focus:ring-2 focus:ring-brand-alert/20"
-            title="Reset Chat"
+            className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card px-3 py-1.5 text-xs font-semibold text-foreground/80 transition-colors hover:border-brand-sage/50 hover:bg-brand-sage/10 hover:text-foreground focus:outline-none focus:ring-2 focus:ring-brand-sage/30 cursor-pointer"
+            title="Start a new chat"
+            aria-label="New chat"
           >
-            <RotateCcw size={13} />
-            <span className="hidden xs:inline sm:inline">Clear Chat</span>
+            <SquarePen className="size-3.5" />
+            <span className="hidden sm:inline">New Chat</span>
           </button>
         </div>
       </div>
-    </div>
+    </header>
   )
 }

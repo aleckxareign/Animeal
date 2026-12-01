@@ -3,48 +3,35 @@ import { useSearchParams } from 'react-router-dom'
 import {
   Droplets,
   Scale,
-  Calendar,
-  Home,
   Plus,
   PawPrint,
-  Heart,
-  ChevronDown,
-  Sparkles,
-  Info,
-  Check,
-  X,
 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import { useToast } from '../context/ToastContext'
+import PetAvatar from '../components/meal-tracker/PetAvatar'
 import WaterTracker from '../components/pet-wellness/WaterTracker'
 import WeightTracker from '../components/pet-wellness/WeightTracker'
-import CareSchedule from '../components/pet-wellness/CareSchedule'
-import SharedHousehold from '../components/pet-wellness/SharedHousehold'
 import PetOnboardingModal from '../components/meal-tracker/PetOnboardingModal'
-
 import type { Species } from '../types'
 
-type WellnessTab = 'water' | 'weight' | 'schedule' | 'household'
+type WellnessTab = 'water' | 'weight'
 
 export default function PetWellnessPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { pets, activePet, setActivePet, addPet } = useApp()
   const { addToast } = useToast()
 
-  // Tab management via URL search params (sync with tab query)
+  // Tab management via URL search params (strictly Water & Weight)
   const tabParam = searchParams.get('tab') as WellnessTab | null
   const currentTab: WellnessTab =
-    tabParam && ['water', 'weight', 'schedule', 'household'].includes(tabParam)
-      ? tabParam
-      : 'water'
+    tabParam && ['water', 'weight'].includes(tabParam) ? tabParam : 'water'
 
   const handleTabChange = (newTab: WellnessTab) => {
     setSearchParams({ tab: newTab })
   }
 
-  // Pet creation modal state
   const [isAddPetModalOpen, setIsAddPetModalOpen] = useState(false)
-  // Helper to add sample pet if app has no pets
+
   const handleAddSamplePet = (species: Species) => {
     if (species === 'dog') {
       const newPet = addPet({
@@ -75,7 +62,6 @@ export default function PetWellnessPage() {
     }
   }
 
-  // If no pets registered, render friendly onboarding empty state
   if (!activePet || pets.length === 0) {
     return (
       <div className="mx-auto max-w-5xl px-4 sm:px-6 py-12 md:py-16 animate-fade-in">
@@ -84,19 +70,16 @@ export default function PetWellnessPage() {
             <PawPrint className="w-8 h-8" />
           </div>
           <h1 className="font-display text-3xl sm:text-4xl text-foreground font-extrabold tracking-tight">
-            Pet Wellness & Shared Care
+            Pet Wellness &amp; Hydration
           </h1>
           <p className="text-base text-muted-foreground leading-relaxed">
-            Track daily hydration, monitor weight changes over time, coordinate care schedules, and keep your entire household in sync so your pet is always thriving.
+            Log daily water intake, track 7-day hydration trends, and monitor healthy weight milestones over time.
           </p>
         </div>
 
-        {/* Empty State Card */}
         <div className="bg-card rounded-3xl p-8 sm:p-12 border border-border/80 shadow-md text-center max-w-xl mx-auto space-y-6">
           <div className="space-y-2">
-            <h2 className="text-xl font-bold text-foreground">
-              No pets found yet!
-            </h2>
+            <h2 className="text-xl font-bold text-foreground">No pets found yet!</h2>
             <p className="text-sm text-muted-foreground">
               Get started by adding your furry companion, or try a sample profile to explore the tracker.
             </p>
@@ -106,33 +89,37 @@ export default function PetWellnessPage() {
             <button
               type="button"
               onClick={() => setIsAddPetModalOpen(true)}
-              className="w-full sm:w-auto px-6 py-3 rounded-xl bg-brand-dark hover:bg-brand-sage text-white font-bold text-sm transition-all shadow-sm flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-6 py-3 rounded-xl bg-brand-dark hover:bg-brand-sage text-white font-bold text-sm transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              + Add My Pet
+              Add My Pet
             </button>
             <button
               type="button"
               onClick={() => handleAddSamplePet('dog')}
-              className="w-full sm:w-auto px-5 py-3 rounded-xl bg-muted hover:bg-accent text-foreground font-semibold text-sm transition-colors flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-5 py-3 rounded-xl bg-muted hover:bg-accent text-foreground font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               🐶 Add Luna (Dog)
             </button>
             <button
               type="button"
               onClick={() => handleAddSamplePet('cat')}
-              className="w-full sm:w-auto px-5 py-3 rounded-xl bg-muted hover:bg-accent text-foreground font-semibold text-sm transition-colors flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-5 py-3 rounded-xl bg-muted hover:bg-accent text-foreground font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               🐱 Add Milo (Cat)
             </button>
           </div>
         </div>
 
-        {/* Modal for Adding Custom Pet */}
         <PetOnboardingModal isOpen={isAddPetModalOpen} onClose={() => setIsAddPetModalOpen(false)} />
       </div>
     )
   }
+
+  const formattedAge =
+    activePet.age < 1
+      ? `${Math.max(1, Math.round(activePet.age * 12))} mos old`
+      : `${activePet.age} ${activePet.age === 1 ? 'yr' : 'yrs'} old`
 
   return (
     <div className="mx-auto max-w-[1600px] px-4 sm:px-8 lg:px-12 py-10 lg:py-14 space-y-10 animate-fade-in">
@@ -141,7 +128,7 @@ export default function PetWellnessPage() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-5">
           {/* Pet Switcher Buttons */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground mr-1">
+            <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground mr-1 shrink-0">
               Active Pet:
             </span>
             {pets.map((p) => {
@@ -151,13 +138,19 @@ export default function PetWellnessPage() {
                   key={p.id}
                   type="button"
                   onClick={() => setActivePet(p.id)}
-                  className={`flex items-center gap-2 px-3.5 py-1.5 rounded-2xl text-xs sm:text-sm font-bold transition-all border ${
+                  className={`flex items-center gap-2 px-3.5 py-1.5 rounded-2xl text-xs sm:text-sm font-bold transition-all border shrink-0 cursor-pointer ${
                     isActive
                       ? 'bg-brand-dark text-white border-foreground shadow-xs ring-2 ring-brand-sage/30'
                       : 'bg-background text-muted-foreground border-border hover:bg-muted'
                   }`}
                 >
-                  <span className="text-base">{p.avatarEmoji || (p.species === 'cat' ? '🐱' : '🐕')}</span>
+                  <PetAvatar
+                    avatarUrl={p.avatarUrl}
+                    avatarEmoji={p.avatarEmoji}
+                    species={p.species}
+                    name={p.name}
+                    size="xs"
+                  />
                   <span>{p.name}</span>
                 </button>
               )
@@ -166,7 +159,7 @@ export default function PetWellnessPage() {
             <button
               type="button"
               onClick={() => setIsAddPetModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-muted border border-dashed border-border transition-colors shrink-0"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-muted border border-dashed border-border transition-colors shrink-0 cursor-pointer"
               title="Add another pet"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -190,19 +183,22 @@ export default function PetWellnessPage() {
         {/* Pet Profile Details Header */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-center gap-4">
-            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-background border border-border/80 flex items-center justify-center text-3xl sm:text-4xl shadow-inner shrink-0">
-              {activePet.avatarEmoji || (activePet.species === 'cat' ? '🐱' : '🐕')}
-            </div>
+            <PetAvatar
+              avatarUrl={activePet.avatarUrl}
+              avatarEmoji={activePet.avatarEmoji}
+              species={activePet.species}
+              name={activePet.name}
+              size="lg"
+              className="rounded-2xl border border-border/80 shadow-inner"
+            />
 
             <div>
-              <div className="flex items-center gap-2">
-                <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-foreground">
-                  {activePet.name}
-                </h1>
-              </div>
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-foreground">
+                {activePet.name}
+              </h1>
               <p className="text-sm text-muted-foreground font-medium">
                 {activePet.breed || (activePet.species === 'dog' ? 'Aspin' : 'Puspin')} •{' '}
-                {activePet.age} {activePet.age === 1 ? 'yr' : 'yrs'} old
+                {formattedAge}
               </p>
             </div>
           </div>
@@ -239,7 +235,7 @@ export default function PetWellnessPage() {
         </div>
       </div>
 
-      {/* 4 Top Navigation Tabs */}
+      {/* 2 Dedicated Wellness Tabs: Water & Weight */}
       <div className="border-b border-border">
         <nav className="flex space-x-2 sm:space-x-4 overflow-x-auto pb-px">
           {[
@@ -255,18 +251,6 @@ export default function PetWellnessPage() {
               icon: Scale,
               badge: `${activePet.weight.toFixed(1)} kg`,
             },
-            {
-              id: 'schedule' as WellnessTab,
-              label: 'Care Schedule & Reminders',
-              icon: Calendar,
-              badge: 'Care Tasks',
-            },
-            {
-              id: 'household' as WellnessTab,
-              label: 'Shared Household',
-              icon: Home,
-              badge: 'Family Sync',
-            },
           ].map((tab) => {
             const Icon = tab.icon
             const isActive = currentTab === tab.id
@@ -275,7 +259,7 @@ export default function PetWellnessPage() {
                 key={tab.id}
                 type="button"
                 onClick={() => handleTabChange(tab.id)}
-                className={`group py-3.5 px-4 inline-flex items-center gap-2.5 font-bold text-xs sm:text-sm border-b-3 transition-all whitespace-nowrap ${
+                className={`group py-3.5 px-4 inline-flex items-center gap-2.5 font-bold text-xs sm:text-sm border-b-3 transition-all whitespace-nowrap cursor-pointer ${
                   isActive
                     ? 'border-brand-sage text-foreground bg-card/70 rounded-t-xl shadow-2xs'
                     : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
@@ -283,7 +267,9 @@ export default function PetWellnessPage() {
               >
                 <Icon
                   className={`w-4 h-4 transition-colors ${
-                    isActive ? 'text-brand-accent' : 'text-muted-foreground group-hover:text-muted-foreground'
+                    isActive
+                      ? 'text-brand-accent'
+                      : 'text-muted-foreground group-hover:text-muted-foreground'
                   }`}
                 />
                 <span>{tab.label}</span>
@@ -304,13 +290,13 @@ export default function PetWellnessPage() {
 
       {/* Tab Panels */}
       <div className="tab-content transition-opacity duration-200">
-        {currentTab === 'water' && <WaterTracker pet={activePet} />}
-        {currentTab === 'weight' && <WeightTracker pet={activePet} />}
-        {currentTab === 'schedule' && <CareSchedule pet={activePet} />}
-        {currentTab === 'household' && <SharedHousehold pet={activePet} />}
+        {currentTab === 'water' ? (
+          <WaterTracker pet={activePet} />
+        ) : (
+          <WeightTracker pet={activePet} />
+        )}
       </div>
 
-      {/* Add Pet Modal for Top Navigation Button */}
       <PetOnboardingModal isOpen={isAddPetModalOpen} onClose={() => setIsAddPetModalOpen(false)} />
     </div>
   )

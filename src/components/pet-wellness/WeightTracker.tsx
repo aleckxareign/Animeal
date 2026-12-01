@@ -1,7 +1,6 @@
 import { useState, useMemo } from 'react'
 import {
   Scale,
-  Plus,
   TrendingUp,
   TrendingDown,
   AlertTriangle,
@@ -10,7 +9,7 @@ import {
   Info,
   Stethoscope,
   Sparkles,
-  ArrowRight,
+  Check,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import type { Pet, WeightLog } from '../../types'
@@ -24,11 +23,13 @@ interface WeightTrackerProps {
 }
 
 export default function WeightTracker({ pet }: WeightTrackerProps) {
-  const { getWeightHistory, removeWeightLog } = useApp()
+  const { getWeightHistory, logWeight, removeWeightLog } = useApp()
   const { addToast } = useToast()
 
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [hoveredPointIndex, setHoveredPointIndex] = useState<number | null>(null)
+  const [inlineWeight, setInlineWeight] = useState('')
+  const [inlineWeightError, setInlineWeightError] = useState('')
 
   // Retrieve raw history sorted by date ascending
   const rawHistory = getWeightHistory(pet.id)
@@ -133,14 +134,12 @@ export default function WeightTracker({ pet }: WeightTrackerProps) {
     })
 
     // SVG path string
-    let pathD = ''
-    if (points.length === 1) {
-      pathD = `M ${padding.left} ${points[0].y} L ${padding.left + plotWidth} ${points[0].y}`
-    } else {
-      pathD = points.reduce((acc, curr, i) => {
-        return i === 0 ? `M ${curr.x} ${curr.y}` : `${acc} L ${curr.x} ${curr.y}`
-      }, '')
-    }
+    const pathD =
+      points.length === 1
+        ? `M ${padding.left} ${points[0].y} L ${padding.left + plotWidth} ${points[0].y}`
+        : points.reduce((acc, curr, i) => {
+            return i === 0 ? `M ${curr.x} ${curr.y}` : `${acc} L ${curr.x} ${curr.y}`
+          }, '')
 
     // Area fill path string
     const areaD =
@@ -299,26 +298,74 @@ export default function WeightTracker({ pet }: WeightTrackerProps) {
           </div>
         </div>
 
-        {/* Action Button Card */}
+        {/* Inline Real-Time Weight Input Card */}
         <div className="bg-linear-to-br from-brand-dark to-stone-900 text-white rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col justify-between">
           <div>
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-card/10 text-brand-cream mb-2">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-white/10 text-brand-cream mb-2">
               <Calendar className="w-3.5 h-3.5" />
-              Regular Monitoring
+              Quick Weigh-In
             </div>
-            <h4 className="text-lg font-bold">Log New Weigh-In</h4>
+            <h4 className="text-lg font-bold">Update {pet.name}&apos;s Weight</h4>
             <p className="text-xs text-stone-300 mt-1">
-              Weigh {pet.name} weekly or monthly to keep track of growth & diet response.
+              Updates the trend graph &amp; daily targets in real time.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setIsModalOpen(true)}
-            className="mt-4 w-full py-2.5 px-4 rounded-xl bg-brand-sage hover:bg-emerald-600 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2 shadow-sm"
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const parsed = parseFloat(inlineWeight)
+              if (Number.isNaN(parsed) || parsed <= 0 || parsed > 120) {
+                setInlineWeightError('Enter a valid weight (0.1 – 120 kg).')
+                return
+              }
+              const rounded = Math.round(parsed * 10) / 10
+              logWeight(pet.id, rounded)
+              addToast(`Updated ${pet.name}'s weight to ${rounded.toFixed(1)} kg!`, 'success')
+              setInlineWeight('')
+              setInlineWeightError('')
+            }}
+            className="mt-4 space-y-2"
           >
-            <Plus className="w-4 h-4" />
-            Log Weight
-          </button>
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0.1"
+                  max="120"
+                  aria-label={`New weight for ${pet.name} in kilograms`}
+                  placeholder={currentDisplayWeight.toFixed(1)}
+                  value={inlineWeight}
+                  onChange={(e) => {
+                    setInlineWeight(e.target.value)
+                    setInlineWeightError('')
+                  }}
+                  className="w-full rounded-xl border border-white/20 bg-white/10 px-3.5 py-2.5 pr-10 text-sm font-bold text-white placeholder:text-white/55 focus:border-emerald-300 focus:outline-none focus:ring-2 focus:ring-emerald-400/30"
+                />
+                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-white/75">
+                  kg
+                </span>
+              </div>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-brand-sage hover:bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors cursor-pointer shrink-0"
+              >
+                <Check className="w-4 h-4" />
+                <span>Save</span>
+              </button>
+            </div>
+            {inlineWeightError && (
+              <p className="text-xs font-semibold text-rose-300">{inlineWeightError}</p>
+            )}
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              className="text-[11px] font-semibold text-emerald-200/90 hover:text-white hover:underline cursor-pointer"
+            >
+              + Add entry with past date &amp; notes
+            </button>
+          </form>
         </div>
       </div>
 

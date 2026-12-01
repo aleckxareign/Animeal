@@ -26,11 +26,9 @@ import HelpCenterModal from '../profile/HelpCenterModal'
 
 const exploreLinks = [
   { to: '/meal-tracker', label: 'Meal Tracker & RER', icon: '🍲', desc: 'Log meals & calories' },
-  { to: '/care-schedule', label: 'Care Schedule & Reminders', icon: '📅', desc: 'Scheduling & task alerts' },
-  { to: '/household', label: 'Shared Household', icon: '👨‍👩‍👧‍👦', desc: 'Collaborative pet care' },
   { to: '/food-library', label: 'Food Library', icon: '📖', desc: 'Compare local brands & prices' },
   { to: '/food-scanner', label: 'AI Food Scanner', icon: '📷', desc: 'OCR guaranteed analysis' },
-  { to: '/pet-wellness', label: 'Pet Wellness & Hydration', icon: '💧', desc: 'Weight, water & reminders' },
+  { to: '/pet-wellness', label: 'Pet Wellness & Hydration', icon: '💧', desc: 'Hydration & weight trends' },
 ]
 
 export default function Navbar() {
@@ -211,22 +209,6 @@ export default function Navbar() {
               <Link to="/#nearby-vets" className="transition-colors hover:text-brand-accent">
                 Find Vets
               </Link>
-            </li>
-
-            <li id="tour-ask-mealie">
-              <NavLink
-                to="/ask-mealie"
-                className={({ isActive }) =>
-                  `flex items-center gap-2 rounded-full bg-brand-sage/10 px-4 py-1.5 text-sm font-bold text-brand-accent transition hover:bg-brand-sage/20 ${isActive ? 'ring-2 ring-brand-sage/40' : ''
-                  }`
-                }
-              >
-                <img src="/images/logo-only.svg" alt="" className="size-6 shrink-0 rounded-full bg-brand-cream p-0.5 object-contain" />
-                <span>Ask Mealie</span>
-                <Badge variant="secondary" className="px-1.5 py-0.5 text-[10px] bg-brand-sage text-white font-bold">
-                  AI
-                </Badge>
-              </NavLink>
             </li>
           </ul>
 

@@ -29,15 +29,15 @@ const TOUR_STEPS: TourStep[] = [
     bannerBg: 'bg-[#edf7f0] dark:bg-[#10261e]',
     arrowFillClass: 'bg-[#edf7f0] dark:bg-[#10261e]',
     renderHeaderGraphic: () => (
-      <div className="flex h-full w-full items-stretch">
+      <div className="flex h-full w-full items-stretch animate-tour-slide">
         <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-2 bg-[#1b4332] p-3 text-white">
-          <div className="flex size-7 items-center justify-center rounded-lg bg-white/15 text-sm">
+          <div className="flex size-7 items-center justify-center rounded-lg bg-white/15 text-sm animate-tour-float">
             🍲
           </div>
-          <div className="flex size-7 items-center justify-center rounded-lg bg-white/15 text-sm">
+          <div className="flex size-7 items-center justify-center rounded-lg bg-white/15 text-sm animate-tour-pulse">
             📷
           </div>
-          <div className="flex size-7 items-center justify-center rounded-lg bg-white/15 text-sm">
+          <div className="flex size-7 items-center justify-center rounded-lg bg-white/15 text-sm animate-tour-float">
             📖
           </div>
         </div>
@@ -68,9 +68,9 @@ const TOUR_STEPS: TourStep[] = [
     bannerBg: 'bg-[#fef7e6] dark:bg-[#271d0e]',
     arrowFillClass: 'bg-[#fef7e6] dark:bg-[#271d0e]',
     renderHeaderGraphic: () => (
-      <div className="flex h-full w-full items-stretch">
+      <div className="flex h-full w-full items-stretch animate-tour-slide">
         <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1.5 bg-[#92400e] p-3 text-white">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-white/15 text-base">
+          <div className="flex size-8 items-center justify-center rounded-lg bg-white/15 text-base animate-tour-float">
             📅
           </div>
           <span className="text-[10px] font-bold tracking-wider uppercase text-amber-200">Alerts</span>
@@ -101,16 +101,16 @@ const TOUR_STEPS: TourStep[] = [
     bannerBg: 'bg-[#eef6f6] dark:bg-[#0f2525]',
     arrowFillClass: 'bg-[#eef6f6] dark:bg-[#0f2525]',
     renderHeaderGraphic: () => (
-      <div className="flex h-full w-full items-stretch">
+      <div className="flex h-full w-full items-stretch animate-tour-slide">
         <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1.5 bg-[#164040] p-3 text-white">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-white/15 text-base">
+          <div className="flex size-8 items-center justify-center rounded-lg bg-white/15 text-base animate-tour-float">
             👨‍👩‍👧‍👦
           </div>
           <span className="text-[10px] font-bold tracking-wider uppercase text-teal-200">Family</span>
         </div>
         <div className="flex flex-1 flex-col justify-center gap-2 p-3.5 text-left text-xs">
           <div className="flex items-center gap-2 font-bold text-teal-950 dark:text-teal-100">
-            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-[10px] text-emerald-800 dark:text-emerald-300">
+            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-[10px] text-emerald-800 dark:text-emerald-300 animate-tour-pulse">
               ✓
             </span>
             Mommy logged breakfast at 7:30 AM
@@ -135,9 +135,9 @@ const TOUR_STEPS: TourStep[] = [
     bannerBg: 'bg-[#eef5ff] dark:bg-[#101e30]',
     arrowFillClass: 'bg-[#eef5ff] dark:bg-[#101e30]',
     renderHeaderGraphic: () => (
-      <div className="flex h-full w-full items-stretch">
+      <div className="flex h-full w-full items-stretch animate-tour-slide">
         <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1.5 bg-[#0369a1] p-3 text-white">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-white/15 text-base">
+          <div className="flex size-8 items-center justify-center rounded-lg bg-white/15 text-base animate-tour-pulse">
             🏥
           </div>
           <span className="text-[10px] font-bold tracking-wider uppercase text-sky-200">GPS Map</span>
@@ -167,9 +167,9 @@ const TOUR_STEPS: TourStep[] = [
     bannerBg: 'bg-[#f6effc] dark:bg-[#22142b]',
     arrowFillClass: 'bg-[#f6effc] dark:bg-[#22142b]',
     renderHeaderGraphic: () => (
-      <div className="flex h-full w-full items-stretch">
+      <div className="flex h-full w-full items-stretch animate-tour-slide">
         <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1.5 bg-[#4a154b] p-3 text-white">
-          <div className="flex size-8 items-center justify-center rounded-full bg-white/15 text-base">
+          <div className="flex size-8 items-center justify-center rounded-full bg-white/15 text-base animate-tour-float">
             🐾
           </div>
           <span className="text-[10px] font-bold tracking-wider uppercase text-purple-200">AI Care</span>
@@ -301,12 +301,15 @@ export default function NewUserTourModal() {
   const step = TOUR_STEPS[currentStepIndex]
   const totalSteps = TOUR_STEPS.length
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800
   const cardWidth = Math.min(410, viewportWidth - 32)
   const hasAnchor = Boolean(targetRect)
+  const isBottomTarget = Boolean(targetRect && targetRect.top > viewportHeight * 0.6)
 
-  // Compute anchored popover coordinates directly below the highlighted navbar feature
+  // Compute anchored popover coordinates above (bottom targets) or below (navbar targets)
   let popoverLeft = Math.max(16, (viewportWidth - cardWidth) / 2)
   let popoverTop = 92
+  let popoverBottom = 24
   let arrowOffsetLeft = cardWidth / 2
 
   if (targetRect) {
@@ -316,6 +319,7 @@ export default function NewUserTourModal() {
     const maxLeft = Math.max(minLeft, viewportWidth - cardWidth - 16)
     popoverLeft = Math.max(minLeft, Math.min(idealLeft, maxLeft))
     popoverTop = targetRect.bottom + 18
+    popoverBottom = Math.max(20, viewportHeight - targetRect.top + 18)
     arrowOffsetLeft = Math.max(28, Math.min(targetCenterX - popoverLeft, cardWidth - 28))
   }
 
@@ -360,12 +364,19 @@ export default function NewUserTourModal() {
       <div
         style={
           hasAnchor
-            ? {
-                position: 'fixed',
-                top: `${popoverTop}px`,
-                left: `${popoverLeft}px`,
-                width: `${cardWidth}px`,
-              }
+            ? isBottomTarget
+              ? {
+                  position: 'fixed',
+                  bottom: `${popoverBottom}px`,
+                  left: `${popoverLeft}px`,
+                  width: `${cardWidth}px`,
+                }
+              : {
+                  position: 'fixed',
+                  top: `${popoverTop}px`,
+                  left: `${popoverLeft}px`,
+                  width: `${cardWidth}px`,
+                }
             : {
                 width: `${cardWidth}px`,
               }
@@ -376,11 +387,18 @@ export default function NewUserTourModal() {
             : 'fixed bottom-6 left-1/2 -translate-x-1/2'
         }`}
       >
-        {/* Directional Pointer Arrow / Beak pointing UP to the highlighted feature */}
-        {hasAnchor && (
+        {/* Directional Pointer Arrow / Beak pointing toward the highlighted feature */}
+        {hasAnchor && !isBottomTarget && (
           <div
             style={{ left: `${arrowOffsetLeft}px` }}
             className={`pointer-events-none absolute -top-2 z-20 size-4 -translate-x-1/2 rotate-45 border-t border-l border-border/90 dark:border-emerald-500/40 ${step.arrowFillClass}`}
+            aria-hidden="true"
+          />
+        )}
+        {hasAnchor && isBottomTarget && (
+          <div
+            style={{ left: `${arrowOffsetLeft}px` }}
+            className="pointer-events-none absolute -bottom-2 z-20 size-4 -translate-x-1/2 rotate-45 border-r border-b border-border/90 dark:border-emerald-500/40 bg-card"
             aria-hidden="true"
           />
         )}
@@ -388,7 +406,7 @@ export default function NewUserTourModal() {
         {/* Inner Card with rounded corners & shadow */}
         <div className="relative overflow-hidden rounded-2xl border border-border/90 dark:border-emerald-500/30 bg-card shadow-2xl ring-1 ring-black/10">
           {/* ── Top Graphic Header Banner ── */}
-          <div className={`relative h-28 w-full border-b border-border/80 ${step.bannerBg}`}>
+          <div key={step.targetId} className={`relative h-28 w-full border-b border-border/80 ${step.bannerBg}`}>
             <button
               type="button"
               onClick={markTourCompleted}
@@ -424,24 +442,25 @@ export default function NewUserTourModal() {
               {step.description}
             </p>
 
-            {/* Step progress dots */}
-            <div className="mt-4 flex items-center gap-1.5" aria-hidden="true">
+            {/* Stretched Pill Step Indicators (Accessible) */}
+            <nav className="mt-4 flex items-center gap-1.5" aria-label="Onboarding tour steps">
               {TOUR_STEPS.map((s, idx) => (
                 <button
                   key={s.targetId}
                   type="button"
                   onClick={() => setCurrentStepIndex(idx)}
-                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                  aria-label={`Go to step ${idx + 1} of ${totalSteps}: ${s.badge}`}
+                  aria-current={idx === currentStepIndex ? 'step' : undefined}
+                  className={`h-2 rounded-full transition-all duration-300 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-sage ${
                     idx === currentStepIndex
-                      ? 'w-6 bg-brand-sage'
+                      ? 'w-8 bg-brand-sage'
                       : idx < currentStepIndex
-                        ? 'w-2.5 bg-brand-sage/45'
-                        : 'w-2 bg-muted-foreground/25 hover:bg-muted-foreground/45'
+                        ? 'w-3 bg-brand-sage/55 hover:bg-brand-sage/75'
+                        : 'w-2 bg-foreground/20 hover:bg-foreground/40'
                   }`}
-                  tabIndex={-1}
                 />
               ))}
-            </div>
+            </nav>
 
             {/* ── Action Footer ── */}
             <div className="mt-4 flex items-center justify-between gap-2 border-t border-border pt-4">
