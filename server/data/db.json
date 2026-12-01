@@ -122,6 +122,64 @@
       "preferredFoods": [],
       "avoidedFoods": [],
       "createdAt": "2026-12-01T01:27:50.859Z"
+    },
+    {
+      "id": "mx428j95u9rcrya",
+      "name": "Sungabe",
+      "species": "dog",
+      "breed": "Aspin (Asong Pinoy)",
+      "weight": 5,
+      "age": 1,
+      "neutered": false,
+      "sex": "male",
+      "lifeStage": "adult",
+      "avatarEmoji": "🐶",
+      "dailyCalorieTarget": 421,
+      "waterGoal": 250,
+      "dietaryPreference": "any",
+      "preferredFoods": [
+        "chicken"
+      ],
+      "avoidedFoods": [
+        "chocolate"
+      ],
+      "createdAt": "2026-12-01T02:10:49.337Z"
+    },
+    {
+      "id": "mx4ywmhz6irs3q0",
+      "name": "Milo",
+      "species": "dog",
+      "breed": "Aspin (Asong Pinoy)",
+      "weight": 5,
+      "age": 1,
+      "neutered": true,
+      "sex": "male",
+      "lifeStage": "adult",
+      "avatarEmoji": "🐶",
+      "dailyCalorieTarget": 374,
+      "waterGoal": 250,
+      "dietaryPreference": "any",
+      "preferredFoods": [],
+      "avoidedFoods": [],
+      "createdAt": "2026-12-01T17:25:20.999Z"
+    },
+    {
+      "id": "mx4zeiisi1v9ltl",
+      "name": "Milo",
+      "species": "dog",
+      "breed": "Golden Retriever",
+      "weight": 5,
+      "age": 1,
+      "neutered": true,
+      "sex": "male",
+      "lifeStage": "adult",
+      "avatarEmoji": "🐶",
+      "dailyCalorieTarget": 374,
+      "waterGoal": 250,
+      "dietaryPreference": "any",
+      "preferredFoods": [],
+      "avoidedFoods": [],
+      "createdAt": "2026-12-01T17:39:15.652Z"
     }
   ],
   "feedings": [

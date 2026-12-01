@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Plus, Info, Edit3, Dog, Cat } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
+import PetAvatar from './PetAvatar'
 import type { Pet } from '../../types'
 
 type PetSwitcherProps = {
@@ -38,7 +39,13 @@ export default function PetSwitcher({ onAddPet, onEditPet }: PetSwitcherProps) {
                   : 'bg-card text-foreground/80 hover:bg-background border border-foreground/10 hover:border-foreground/25'
               }`}
             >
-              <span className="text-xl leading-none">{pet.avatarEmoji || (pet.species === 'dog' ? '🐶' : '🐱')}</span>
+              <PetAvatar
+                avatarUrl={pet.avatarUrl}
+                avatarEmoji={pet.avatarEmoji}
+                species={pet.species}
+                name={pet.name}
+                size="sm"
+              />
               <div className="text-left">
                 <div className="flex items-center gap-1.5">
                   <span className="font-bold tracking-tight">{pet.name}</span>
@@ -72,9 +79,14 @@ export default function PetSwitcher({ onAddPet, onEditPet }: PetSwitcherProps) {
       {activePet && (
         <div className="rounded-2xl bg-card border border-foreground/10 shadow-xs p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-background text-2xl shadow-xs">
-              {activePet.avatarEmoji || (activePet.species === 'dog' ? '🐶' : '🐱')}
-            </div>
+            <PetAvatar
+              avatarUrl={activePet.avatarUrl}
+              avatarEmoji={activePet.avatarEmoji}
+              species={activePet.species}
+              name={activePet.name}
+              size="lg"
+              className="border border-foreground/10 shadow-xs"
+            />
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-display text-lg font-bold text-foreground">

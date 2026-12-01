@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
-import { X, Sparkles } from 'lucide-react'
+import { useState, useEffect, useCallback } from 'react'
+import { X, ArrowLeft, ArrowRight } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 
 const TOUR_STORAGE_PREFIX = 'animeal_tour_completed_'
@@ -7,150 +7,179 @@ const TOUR_STORAGE_PREFIX = 'animeal_tour_completed_'
 interface TourStep {
   stepNumber: number
   targetId: string
+  badge: string
   title: string
   description: string
   primaryButtonText: string
-  bannerColor: string // Left block color
-  bannerBg: string    // Right container bg
+  bannerBg: string
+  arrowFillClass: string
   renderHeaderGraphic: () => React.ReactNode
 }
 
 const TOUR_STEPS: TourStep[] = [
-  // ── Step 1: Explore Tools ──
+  // ── Step 1/5: Explore Tools ──
   {
     stepNumber: 1,
     targetId: 'tour-explore-tools',
+    badge: 'Explore Tools',
     title: 'Meet Explore Tools, your pet care suite',
     description:
-      'All our scientific nutrition calculators in one place. Estimate daily calorie budgets with RER, scan food packaging labels, and compare local brands by cost-per-calorie.',
+      'All our scientific nutrition tools in one place. Estimate daily calorie budgets with RER, scan food packaging labels, and compare local brands by cost-per-calorie.',
     primaryButtonText: 'Show Me Around',
-    bannerColor: 'bg-[#1b4332]',
-    bannerBg: 'bg-[#f0fdf4]',
+    bannerBg: 'bg-[#edf7f0] dark:bg-[#10261e]',
+    arrowFillClass: 'bg-[#edf7f0] dark:bg-[#10261e]',
     renderHeaderGraphic: () => (
       <div className="flex h-full w-full items-stretch">
-        {/* Left colored pillar (like Slack's sidebar aesthetic) */}
         <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-2 bg-[#1b4332] p-3 text-white">
-          <div className="flex size-7 items-center justify-center rounded-lg bg-card/20 text-sm shadow-2xs">
+          <div className="flex size-7 items-center justify-center rounded-lg bg-white/15 text-sm">
             🍲
           </div>
-          <div className="flex size-7 items-center justify-center rounded-lg bg-card/20 text-sm shadow-2xs">
+          <div className="flex size-7 items-center justify-center rounded-lg bg-white/15 text-sm">
             📷
           </div>
-          <div className="flex size-7 items-center justify-center rounded-lg bg-card/20 text-sm shadow-2xs">
+          <div className="flex size-7 items-center justify-center rounded-lg bg-white/15 text-sm">
             📖
           </div>
         </div>
-        {/* Right mockup snippet */}
-        <div className="flex flex-1 flex-col justify-center gap-1.5 p-3.5 text-left text-xs text-foreground">
-          <div className="flex items-center gap-2 font-bold text-emerald-950 dark:text-emerald-300">
-            <span className="text-emerald-700 dark:text-emerald-300">✓</span> Meal Tracker &amp; RER
+        <div className="flex flex-1 flex-col justify-center gap-2 p-4 text-left text-xs">
+          <div className="flex items-center gap-2 font-bold text-emerald-950 dark:text-emerald-200">
+            <span className="text-emerald-600 dark:text-emerald-400">✓</span> Meal Tracker &amp; RER
           </div>
-          <div className="flex items-center gap-2 font-bold text-emerald-950 dark:text-emerald-300">
-            <span className="text-emerald-700 dark:text-emerald-300">✓</span> AI Food Label Scanner
+          <div className="flex items-center gap-2 font-bold text-emerald-950 dark:text-emerald-200">
+            <span className="text-emerald-600 dark:text-emerald-400">✓</span> AI Food Label Scanner
           </div>
-          <div className="flex items-center gap-2 font-bold text-emerald-950 dark:text-emerald-300">
-            <span className="text-emerald-700 dark:text-emerald-300">✓</span> Philippine Food Library
+          <div className="flex items-center gap-2 font-bold text-emerald-950 dark:text-emerald-200">
+            <span className="text-emerald-600 dark:text-emerald-400">✓</span> Philippine Food Library
           </div>
         </div>
       </div>
     ),
   },
 
-  // ── Step 2: Ask Mealie AI ──
+  // ── Step 2/5: Care Schedule ──
   {
     stepNumber: 2,
-    targetId: 'tour-ask-mealie',
-    title: 'Meet Ask Mealie, your AI pet assistant',
-    description:
-      'Have questions about toxic human foods, puppy feeding amounts, or sensitive stomachs? Chat 24/7 with Mealie for instant, bilingual English & Taglish guidance.',
-    primaryButtonText: 'Next',
-    bannerColor: 'bg-[#4a154b]', // Classic Slack plum / purple
-    bannerBg: 'bg-[#faf5ff]',
-    renderHeaderGraphic: () => (
-      <div className="flex h-full w-full items-stretch">
-        {/* Left colored pillar */}
-        <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-2 bg-[#4a154b] p-3 text-white">
-          <div className="flex size-8 items-center justify-center rounded-full bg-card/20 text-base">
-            🐾
-          </div>
-          <span className="text-[10px] font-bold tracking-wider uppercase text-purple-200">AI Care</span>
-        </div>
-        {/* Right chat snippet */}
-        <div className="flex flex-1 flex-col justify-center gap-1.5 p-3.5 text-left text-xs">
-          <div className="rounded-lg bg-card px-2.5 py-1 text-[11px] font-medium text-muted-foreground shadow-2xs border border-purple-100 dark:border-purple-400/30">
-            &quot;Pwede ba ang sibuyas sa aso?&quot;
-          </div>
-          <div className="rounded-lg bg-purple-100/80 dark:bg-purple-500/15 px-2.5 py-1 text-[11px] font-bold text-purple-950 dark:text-purple-300">
-            Mealie: Never! All alliums are toxic.
-          </div>
-        </div>
-      </div>
-    ),
-  },
-
-  // ── Step 3: Care Schedule ──
-  {
-    stepNumber: 3,
     targetId: 'tour-care-schedule',
-    title: 'Meet Care Schedule, your shared pet calendar',
+    badge: 'Care Schedule',
+    title: 'Stay on top of meals, meds & checkups',
     description:
-      'Keep track of daily feeding times, upcoming veterinary checkups, vaccination boosters, and deworming schedules all in one synchronized calendar.',
+      'Keep track of daily feeding times, upcoming veterinary checkups, vaccination boosters, and deworming schedules in one synchronized calendar.',
     primaryButtonText: 'Next',
-    bannerColor: 'bg-[#92400e]',
-    bannerBg: 'bg-[#fffbeb]',
+    bannerBg: 'bg-[#fef7e6] dark:bg-[#271d0e]',
+    arrowFillClass: 'bg-[#fef7e6] dark:bg-[#271d0e]',
     renderHeaderGraphic: () => (
       <div className="flex h-full w-full items-stretch">
-        {/* Left colored pillar */}
-        <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-2 bg-[#92400e] p-3 text-white">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-card/20 text-base">
+        <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1.5 bg-[#92400e] p-3 text-white">
+          <div className="flex size-8 items-center justify-center rounded-lg bg-white/15 text-base">
             📅
           </div>
           <span className="text-[10px] font-bold tracking-wider uppercase text-amber-200">Alerts</span>
         </div>
-        {/* Right calendar snippet */}
-        <div className="flex flex-1 flex-col justify-center gap-1.5 p-3.5 text-left text-xs text-amber-950 dark:text-amber-300">
-          <div className="flex items-center justify-between rounded-lg bg-card px-2.5 py-1 shadow-2xs border border-amber-200/60 dark:border-amber-400/30">
-            <span className="font-bold">⏰ 7:30 AM: Bruno&apos;s Breakfast</span>
-            <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">Done ✓</span>
+        <div className="flex flex-1 flex-col justify-center gap-2 p-3.5 text-left text-xs">
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-white/90 dark:bg-[#1a1610] px-2.5 py-1.5 shadow-2xs border border-amber-200/70 dark:border-amber-500/25">
+            <span className="font-bold text-amber-950 dark:text-amber-200 truncate">⏰ 7:30 AM Breakfast</span>
+            <span className="shrink-0 text-[10px] text-emerald-700 dark:text-emerald-400 font-bold">Done ✓</span>
           </div>
-          <div className="flex items-center justify-between rounded-lg bg-amber-100/70 dark:bg-amber-500/15 px-2.5 py-1">
-            <span className="font-semibold">💊 Dec 5: NexGard / Deworming</span>
-            <span className="text-[10px] text-amber-800 dark:text-amber-300 font-bold">5 days left</span>
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-100/80 dark:bg-amber-500/15 px-2.5 py-1.5">
+            <span className="font-semibold text-amber-950 dark:text-amber-200 truncate">💊 Deworming</span>
+            <span className="shrink-0 text-[10px] text-amber-800 dark:text-amber-300 font-bold">In 5 days</span>
           </div>
         </div>
       </div>
     ),
   },
 
-  // ── Step 4: Shared Household ──
+  // ── Step 3/5: Shared Household ──
   {
-    stepNumber: 4,
+    stepNumber: 3,
     targetId: 'tour-household',
-    title: 'Meet Shared Household, collaborative pet care',
+    badge: 'Household',
+    title: 'Coordinate care with your family',
     description:
-      'Prevent duplicate feedings! Invite family members or pet sitters to your household. One-tap "Napakain ako" logs instantly update everyone in real-time.',
-    primaryButtonText: 'Got It!',
-    bannerColor: 'bg-[#164040]',
-    bannerBg: 'bg-[#f4f7f6]',
+      'Prevent duplicate feedings! Add family members or pet sitters to your household so one-tap "Napakain ako" logs keep everyone on the same page.',
+    primaryButtonText: 'Next',
+    bannerBg: 'bg-[#eef6f6] dark:bg-[#0f2525]',
+    arrowFillClass: 'bg-[#eef6f6] dark:bg-[#0f2525]',
     renderHeaderGraphic: () => (
       <div className="flex h-full w-full items-stretch">
-        {/* Left colored pillar */}
-        <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-2 bg-[#164040] p-3 text-white">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-card/20 text-base">
+        <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1.5 bg-[#164040] p-3 text-white">
+          <div className="flex size-8 items-center justify-center rounded-lg bg-white/15 text-base">
             👨‍👩‍👧‍👦
           </div>
-          <span className="text-[10px] font-bold tracking-wider uppercase text-teal-200">Household</span>
+          <span className="text-[10px] font-bold tracking-wider uppercase text-teal-200">Family</span>
         </div>
-        {/* Right household snippet */}
-        <div className="flex flex-1 flex-col justify-center gap-1.5 p-3.5 text-left text-xs text-foreground">
-          <div className="flex items-center gap-2 font-bold text-foreground">
-            <span className="flex size-5 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-500/15 text-[10px] text-emerald-800 dark:text-emerald-300">
+        <div className="flex flex-1 flex-col justify-center gap-2 p-3.5 text-left text-xs">
+          <div className="flex items-center gap-2 font-bold text-teal-950 dark:text-teal-100">
+            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-[10px] text-emerald-800 dark:text-emerald-300">
               ✓
             </span>
-            Mommy fed Bruno at 7:30 AM
+            Mommy logged breakfast at 7:30 AM
           </div>
-          <div className="rounded-md bg-emerald-50 dark:bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-900 dark:text-emerald-300 border border-emerald-200/60 dark:border-emerald-400/30">
-            🔔 Live household sync: No double breakfast!
+          <div className="rounded-lg bg-emerald-50 dark:bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-900 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25">
+            🔔 No more accidental double meals!
+          </div>
+        </div>
+      </div>
+    ),
+  },
+
+  // ── Step 4/5: Find Vets ──
+  {
+    stepNumber: 4,
+    targetId: 'tour-find-vets',
+    badge: 'Find Vets',
+    title: 'Locate nearby veterinary clinics fast',
+    description:
+      'Discover trusted veterinary clinics and 24/7 emergency hospitals near you with live distance sorting, contact numbers, and one-tap directions.',
+    primaryButtonText: 'Next',
+    bannerBg: 'bg-[#eef5ff] dark:bg-[#101e30]',
+    arrowFillClass: 'bg-[#eef5ff] dark:bg-[#101e30]',
+    renderHeaderGraphic: () => (
+      <div className="flex h-full w-full items-stretch">
+        <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1.5 bg-[#0369a1] p-3 text-white">
+          <div className="flex size-8 items-center justify-center rounded-lg bg-white/15 text-base">
+            🏥
+          </div>
+          <span className="text-[10px] font-bold tracking-wider uppercase text-sky-200">GPS Map</span>
+        </div>
+        <div className="flex flex-1 flex-col justify-center gap-2 p-3.5 text-left text-xs">
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-white/90 dark:bg-[#15263b] px-2.5 py-1.5 border border-sky-200/70 dark:border-sky-500/25">
+            <span className="font-bold text-sky-950 dark:text-sky-100 truncate">📍 Closest Vet Clinic</span>
+            <span className="shrink-0 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">1.2 km</span>
+          </div>
+          <div className="rounded-lg bg-rose-50 dark:bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-800 dark:text-rose-300 border border-rose-200/60 dark:border-rose-500/25">
+            🚨 24/7 Emergency &amp; directions ready
+          </div>
+        </div>
+      </div>
+    ),
+  },
+
+  // ── Step 5/5: Ask Mealie AI ──
+  {
+    stepNumber: 5,
+    targetId: 'tour-ask-mealie',
+    badge: 'Ask Mealie AI',
+    title: 'Meet Ask Mealie, your 24/7 AI pet assistant',
+    description:
+      'Have questions about toxic human foods, portion sizes, or sensitive stomachs? Chat anytime with Mealie for instant English & Taglish guidance.',
+    primaryButtonText: 'Get Started',
+    bannerBg: 'bg-[#f6effc] dark:bg-[#22142b]',
+    arrowFillClass: 'bg-[#f6effc] dark:bg-[#22142b]',
+    renderHeaderGraphic: () => (
+      <div className="flex h-full w-full items-stretch">
+        <div className="flex w-24 shrink-0 flex-col items-center justify-center gap-1.5 bg-[#4a154b] p-3 text-white">
+          <div className="flex size-8 items-center justify-center rounded-full bg-white/15 text-base">
+            🐾
+          </div>
+          <span className="text-[10px] font-bold tracking-wider uppercase text-purple-200">AI Care</span>
+        </div>
+        <div className="flex flex-1 flex-col justify-center gap-1.5 p-3.5 text-left text-xs">
+          <div className="rounded-lg bg-white/90 dark:bg-[#1a1321] px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground border border-purple-200/70 dark:border-purple-500/25">
+            &quot;Pwede ba ang sibuyas sa aso?&quot;
+          </div>
+          <div className="rounded-lg bg-purple-100/90 dark:bg-purple-500/20 px-2.5 py-1.5 text-[11px] font-bold text-purple-950 dark:text-purple-200">
+            Mealie: Never! Onions &amp; garlic are toxic.
           </div>
         </div>
       </div>
@@ -160,47 +189,43 @@ const TOUR_STEPS: TourStep[] = [
 
 export default function NewUserTourModal() {
   const { isLoggedIn, user } = useAuth()
+  const userId = user?.id ?? null
   const [isOpen, setIsOpen] = useState(false)
   const [currentStepIndex, setCurrentStepIndex] = useState(0)
-
-  // Target element geometry for positioning and spotlight
   const [targetRect, setTargetRect] = useState<DOMRect | null>(null)
-  const [isDesktop, setIsDesktop] = useState(typeof window !== 'undefined' ? window.innerWidth >= 1536 : true)
-  const cardRef = useRef<HTMLDivElement>(null)
 
-  // Recalculate target position
   const updateTargetGeometry = useCallback(() => {
-    const desktopMode = window.innerWidth >= 1536
-    setIsDesktop(desktopMode)
-
     const step = TOUR_STEPS[currentStepIndex]
     if (!step) return
 
     const targetEl = document.getElementById(step.targetId)
     if (targetEl) {
-      setTargetRect(targetEl.getBoundingClientRect())
-    } else {
-      setTargetRect(null)
+      const rect = targetEl.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        setTargetRect(rect)
+        return
+      }
     }
+    setTargetRect(null)
   }, [currentStepIndex])
 
-  // Check if tour should auto-open for this user
+  // Auto-open tour once for newly signed-up / first-time users
   useEffect(() => {
-    if (!isLoggedIn || !user?.id) return
+    if (!isLoggedIn || !userId) return
 
-    const storageKey = `${TOUR_STORAGE_PREFIX}${user.id}`
+    const storageKey = `${TOUR_STORAGE_PREFIX}${userId}`
     const hasSeenTour = localStorage.getItem(storageKey)
 
     if (hasSeenTour !== 'true') {
       const timer = setTimeout(() => {
         setIsOpen(true)
         setCurrentStepIndex(0)
-      }, 700)
+      }, 650)
       return () => clearTimeout(timer)
     }
-  }, [isLoggedIn, user?.id])
+  }, [isLoggedIn, userId])
 
-  // Support manual trigger from Navbar / Profile
+  // Support manual replay from Navbar / Help Center
   useEffect(() => {
     function handleOpenTour() {
       setCurrentStepIndex(0)
@@ -211,28 +236,51 @@ export default function NewUserTourModal() {
     return () => window.removeEventListener('open-animeal-tour', handleOpenTour)
   }, [])
 
-  // Window resize & scroll listener to keep spotlight & popover aligned
+  const markTourCompleted = useCallback(() => {
+    if (userId) {
+      localStorage.setItem(`${TOUR_STORAGE_PREFIX}${userId}`, 'true')
+    }
+    localStorage.setItem('animeal_tour_completed', 'true')
+    setIsOpen(false)
+  }, [userId])
+
+  // Keep spotlight & arrow anchored to target element on step change, resize, or scroll
   useEffect(() => {
     if (!isOpen) return
 
-    updateTargetGeometry()
+    const rafId = window.requestAnimationFrame(updateTargetGeometry)
 
     window.addEventListener('resize', updateTargetGeometry)
     window.addEventListener('scroll', updateTargetGeometry, true)
 
     return () => {
+      window.cancelAnimationFrame(rafId)
       window.removeEventListener('resize', updateTargetGeometry)
       window.removeEventListener('scroll', updateTargetGeometry, true)
     }
   }, [isOpen, updateTargetGeometry])
 
-  const markTourCompleted = useCallback(() => {
-    if (user?.id) {
-      localStorage.setItem(`${TOUR_STORAGE_PREFIX}${user.id}`, 'true')
+  // Keyboard navigation (Escape to skip, Left/Right arrows to step)
+  useEffect(() => {
+    if (!isOpen) return
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        markTourCompleted()
+      } else if (e.key === 'ArrowRight') {
+        setCurrentStepIndex((prev) => {
+          if (prev < TOUR_STEPS.length - 1) return prev + 1
+          markTourCompleted()
+          return prev
+        })
+      } else if (e.key === 'ArrowLeft') {
+        setCurrentStepIndex((prev) => Math.max(0, prev - 1))
+      }
     }
-    localStorage.setItem('animeal_tour_completed', 'true')
-    setIsOpen(false)
-  }, [user?.id])
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isOpen, markTourCompleted])
 
   const handleNext = () => {
     if (currentStepIndex < TOUR_STEPS.length - 1) {
@@ -242,145 +290,195 @@ export default function NewUserTourModal() {
     }
   }
 
+  const handleBack = () => {
+    if (currentStepIndex > 0) {
+      setCurrentStepIndex((prev) => prev - 1)
+    }
+  }
+
   if (!isOpen) return null
 
   const step = TOUR_STEPS[currentStepIndex]
-  const cardWidth = 400
+  const totalSteps = TOUR_STEPS.length
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const cardWidth = Math.min(410, viewportWidth - 32)
+  const hasAnchor = Boolean(targetRect)
 
-  // Calculate popover coordinates on desktop
-  let popoverLeft = 24
-  let popoverTop = 90
-  let arrowOffsetLeft = 40
+  // Compute anchored popover coordinates directly below the highlighted navbar feature
+  let popoverLeft = Math.max(16, (viewportWidth - cardWidth) / 2)
+  let popoverTop = 92
+  let arrowOffsetLeft = cardWidth / 2
 
-  if (isDesktop && targetRect) {
-    // Center card under target element
+  if (targetRect) {
     const targetCenterX = targetRect.left + targetRect.width / 2
     const idealLeft = targetCenterX - cardWidth / 2
-
-    // Clamp within viewport margins
-    const minLeft = 20
-    const maxLeft = window.innerWidth - cardWidth - 20
+    const minLeft = 16
+    const maxLeft = Math.max(minLeft, viewportWidth - cardWidth - 16)
     popoverLeft = Math.max(minLeft, Math.min(idealLeft, maxLeft))
-
-    // Position vertically directly underneath the navbar target with 14px gap
-    popoverTop = targetRect.bottom + 14
-
-    // Arrow position relative to the card's left edge
-    arrowOffsetLeft = Math.max(24, Math.min(targetCenterX - popoverLeft, cardWidth - 24))
+    popoverTop = targetRect.bottom + 18
+    arrowOffsetLeft = Math.max(28, Math.min(targetCenterX - popoverLeft, cardWidth - 28))
   }
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="slack-tour-title"
-      className="fixed inset-0 z-90 font-sans animate-fade-in"
+      aria-labelledby="animeal-tour-title"
+      className="fixed inset-0 z-90 font-sans"
     >
-      {/* ── 1. Semi-transparent Dimmed Backdrop ── */}
-      <div
-        className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity duration-300"
-        onClick={markTourCompleted}
-        aria-hidden="true"
-      />
-
-      {/* ── 2. Target Spotlight Glow (Desktop only when element is visible) ── */}
-      {isDesktop && targetRect && (
+      {/* ── 1. Dimmed Backdrop / Spotlight Cutout ── */}
+      {hasAnchor && targetRect ? (
+        <>
+          {/* Click-outside capture layer */}
+          <div
+            className="fixed inset-0 z-90"
+            onClick={markTourCompleted}
+            aria-hidden="true"
+          />
+          {/* Crisp spotlight hole around the real navbar feature */}
+          <div
+            style={{
+              position: 'fixed',
+              top: targetRect.top - 6,
+              left: targetRect.left - 10,
+              width: targetRect.width + 20,
+              height: targetRect.height + 12,
+              boxShadow: '0 0 0 9999px rgba(4, 12, 12, 0.62)',
+            }}
+            className="pointer-events-none z-95 rounded-xl border-2 border-emerald-400 ring-4 ring-emerald-400/25 transition-all duration-300"
+          />
+        </>
+      ) : (
         <div
-          style={{
-            position: 'fixed',
-            top: targetRect.top - 5,
-            left: targetRect.left - 8,
-            width: targetRect.width + 16,
-            height: targetRect.height + 10,
-          }}
-          className="pointer-events-none z-95 rounded-xl border-2 border-emerald-400 bg-card/20 shadow-[0_0_24px_rgba(52,211,153,0.7)] ring-4 ring-emerald-500/30 transition-all duration-300"
+          className="fixed inset-0 z-90 bg-black/60 backdrop-blur-xs transition-opacity duration-300"
+          onClick={markTourCompleted}
+          aria-hidden="true"
         />
       )}
 
-      {/* ── 3. Popover Card (Slack-Style) ── */}
+      {/* ── 2. Anchored Popover Wrapper (no overflow clip so the pointer arrow stays visible) ── */}
       <div
-        ref={cardRef}
         style={
-          isDesktop && targetRect
+          hasAnchor
             ? {
                 position: 'fixed',
                 top: `${popoverTop}px`,
                 left: `${popoverLeft}px`,
                 width: `${cardWidth}px`,
               }
-            : undefined
+            : {
+                width: `${cardWidth}px`,
+              }
         }
-        className={`z-100 max-h-[calc(100dvh-3rem)] overflow-y-auto rounded-2xl border border-border/90 dark:border-border bg-card dark:bg-card shadow-2xl ring-1 ring-black/10 animate-scale-in ${
-          !isDesktop || !targetRect
-            ? 'fixed bottom-6 left-1/2 -translate-x-1/2 max-w-[92vw] w-[400px]'
-            : ''
+        className={`z-100 transition-all duration-300 ${
+          hasAnchor
+            ? ''
+            : 'fixed bottom-6 left-1/2 -translate-x-1/2'
         }`}
       >
-        {/* Directional Beak / Arrow (pointing UP to target) */}
-        {isDesktop && targetRect && (
+        {/* Directional Pointer Arrow / Beak pointing UP to the highlighted feature */}
+        {hasAnchor && (
           <div
             style={{ left: `${arrowOffsetLeft}px` }}
-            className="absolute -top-2 size-4 -translate-x-1/2 rotate-45 border-t border-l border-border/90 bg-card dark:border-border dark:bg-card"
+            className={`pointer-events-none absolute -top-2 z-20 size-4 -translate-x-1/2 rotate-45 border-t border-l border-border/90 dark:border-emerald-500/40 ${step.arrowFillClass}`}
+            aria-hidden="true"
           />
         )}
 
-        {/* ── Top Graphic Header Banner ── */}
-        <div className={`relative h-28 w-full border-b border-border dark:border-border ${step.bannerBg}`}>
-          {/* Close X button on top right of the banner */}
-          <button
-            type="button"
-            onClick={markTourCompleted}
-            className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-full bg-black/10 hover:bg-black/20 text-muted-foreground dark:text-muted-foreground transition cursor-pointer"
-            title="Close Tour"
-            aria-label="Close Tour"
-          >
-            <X className="size-4" />
-          </button>
-
-          {step.renderHeaderGraphic()}
-        </div>
-
-        {/* ── Content Body ── */}
-        <div className="p-5 sm:p-6 text-left">
-          <h3
-            id="slack-tour-title"
-            className="font-display text-lg font-bold text-foreground dark:text-white tracking-tight leading-snug"
-          >
-            {step.title}
-          </h3>
-
-          <p className="mt-2 text-xs sm:text-[13px] text-muted-foreground dark:text-muted-foreground leading-relaxed">
-            {step.description}
-          </p>
-
-          {/* ── Action Footer ── */}
-          <div className="mt-5 flex items-center justify-between border-t border-border dark:border-border pt-4">
-            {/* Left: Maybe Later / Skip */}
+        {/* Inner Card with rounded corners & shadow */}
+        <div className="relative overflow-hidden rounded-2xl border border-border/90 dark:border-emerald-500/30 bg-card shadow-2xl ring-1 ring-black/10">
+          {/* ── Top Graphic Header Banner ── */}
+          <div className={`relative h-28 w-full border-b border-border/80 ${step.bannerBg}`}>
             <button
               type="button"
               onClick={markTourCompleted}
-              className="text-xs font-semibold text-muted-foreground hover:text-foreground dark:text-muted-foreground dark:hover:text-white transition cursor-pointer"
+              className="absolute top-2.5 right-2.5 z-10 flex size-7 items-center justify-center rounded-full bg-black/10 dark:bg-white/10 hover:bg-black/20 dark:hover:bg-white/20 text-foreground/75 dark:text-slate-200 transition cursor-pointer"
+              title="Close Tour"
+              aria-label="Close Tour"
             >
-              Maybe Later
+              <X className="size-4" />
             </button>
 
-            {/* Right Group: Primary CTA + Step counter */}
-            <div className="flex items-center gap-3">
-              <span className="text-xs font-mono font-medium text-muted-foreground dark:text-muted-foreground">
-                {step.stepNumber} of {TOUR_STEPS.length}
-              </span>
+            {step.renderHeaderGraphic()}
+          </div>
 
+          {/* ── Content Body ── */}
+          <div className="p-5 text-left">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center rounded-full bg-brand-sage/15 px-2.5 py-0.5 text-[11px] font-bold text-brand-accent">
+                {step.badge}
+              </span>
+              <span className="inline-flex items-center rounded-full bg-muted px-2.5 py-0.5 font-mono text-xs font-bold text-foreground">
+                {step.stepNumber} / {totalSteps}
+              </span>
+            </div>
+
+            <h3
+              id="animeal-tour-title"
+              className="font-display text-lg font-bold text-foreground tracking-tight leading-snug"
+            >
+              {step.title}
+            </h3>
+
+            <p className="mt-2 text-xs sm:text-[13px] text-muted-foreground leading-relaxed">
+              {step.description}
+            </p>
+
+            {/* Step progress dots */}
+            <div className="mt-4 flex items-center gap-1.5" aria-hidden="true">
+              {TOUR_STEPS.map((s, idx) => (
+                <button
+                  key={s.targetId}
+                  type="button"
+                  onClick={() => setCurrentStepIndex(idx)}
+                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                    idx === currentStepIndex
+                      ? 'w-6 bg-brand-sage'
+                      : idx < currentStepIndex
+                        ? 'w-2.5 bg-brand-sage/45'
+                        : 'w-2 bg-muted-foreground/25 hover:bg-muted-foreground/45'
+                  }`}
+                  tabIndex={-1}
+                />
+              ))}
+            </div>
+
+            {/* ── Action Footer ── */}
+            <div className="mt-4 flex items-center justify-between gap-2 border-t border-border pt-4">
+              {/* Left: Skip button */}
               <button
                 type="button"
-                onClick={handleNext}
-                className="rounded-lg bg-brand-sage hover:bg-brand-sage/90 text-white px-4 py-2 text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer"
+                onClick={markTourCompleted}
+                className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-foreground transition cursor-pointer"
               >
-                {step.primaryButtonText}
+                Skip
               </button>
+
+              {/* Right: Back + Next / Get Started */}
+              <div className="flex items-center gap-2">
+                {currentStepIndex > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBack}
+                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-3 py-2 text-xs font-bold text-foreground hover:bg-muted transition cursor-pointer"
+                  >
+                    <ArrowLeft className="size-3.5" />
+                    <span>Back</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleNext}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-brand-sage hover:bg-brand-sage/90 text-white px-4 py-2 text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer"
+                >
+                  <span>{step.primaryButtonText}</span>
+                  {currentStepIndex < totalSteps - 1 && <ArrowRight className="size-3.5" />}
+                </button>
+              </div>
             </div>
           </div>
         </div>
-
       </div>
     </div>
   )

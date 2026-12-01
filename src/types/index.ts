@@ -25,6 +25,7 @@ export type Pet = {
   sex?: 'male' | 'female' | 'unknown'
   lifeStage: LifeStage
   avatarEmoji: string
+  avatarUrl?: string
   dailyCalorieTarget: number
   dietaryPreference?: DietaryPreference
   preferredFoods?: string[]

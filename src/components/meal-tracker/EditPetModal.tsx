@@ -3,7 +3,9 @@ import { X, Save, Trash2, AlertTriangle, Dog, Cat } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { useToast } from '../../context/ToastContext'
 import { getBreeds } from '../../data/breeds'
+import { getDefaultSampleAvatar, getSampleAvatars } from '../../data/pet-avatars'
 import { suggestLifeStage } from '../../utils/calories'
+import PetAvatarPicker from './PetAvatarPicker'
 import type { Pet, Species, LifeStage, DietaryPreference } from '../../types'
 
 type EditPetModalProps = {
@@ -12,7 +14,11 @@ type EditPetModalProps = {
   onClose: () => void
 }
 
-const AVATAR_OPTIONS = ['🐶', '🐱', '🐕', '🐩', '🐈', '🐾', '🦁', '🦊', '🐻', '🤎', '✨']
+const SEX_OPTIONS: { value: 'male' | 'female' | 'unknown'; label: string }[] = [
+  { value: 'male', label: '♂ Male' },
+  { value: 'female', label: '♀ Female' },
+  { value: 'unknown', label: 'Not Specified' },
+]
 
 export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps) {
   const { updatePet, removePet } = useApp()
@@ -31,8 +37,13 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
   const [neutered, setNeutered] = useState<boolean>(pet.neutered)
   const [sex, setSex] = useState<NonNullable<Pet['sex']>>(pet.sex || 'unknown')
   const [avatarEmoji, setAvatarEmoji] = useState(pet.avatarEmoji)
+  const [avatarUrl, setAvatarUrl] = useState<string | undefined>(
+    pet.avatarUrl || getDefaultSampleAvatar(pet.species).url,
+  )
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
-  const [dietaryPreference, setDietaryPreference] = useState<DietaryPreference>(pet.dietaryPreference || 'any')
+  const [dietaryPreference, setDietaryPreference] = useState<DietaryPreference>(
+    pet.dietaryPreference || 'any',
+  )
   const [preferredFoodsText, setPreferredFoodsText] = useState((pet.preferredFoods || []).join(', '))
   const [avoidedFoodsText, setAvoidedFoodsText] = useState((pet.avoidedFoods || []).join(', '))
 
@@ -41,8 +52,15 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
   const breeds = getBreeds(species)
 
   const handleSpeciesChange = (newSpecies: Species) => {
+    const prevSamples = getSampleAvatars(species)
+    const isUsingSample = !avatarUrl || prevSamples.some((s) => s.url === avatarUrl)
     setSpecies(newSpecies)
     setBreed('')
+    if (isUsingSample) {
+      const nextDefault = getDefaultSampleAvatar(newSpecies)
+      setAvatarUrl(nextDefault.url)
+      setAvatarEmoji(nextDefault.emoji)
+    }
   }
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -65,9 +83,10 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
       sex,
       lifeStage,
       avatarEmoji,
+      avatarUrl,
       dietaryPreference,
-      preferredFoods: preferredFoodsText.split(',').map(s => s.trim()).filter(Boolean),
-      avoidedFoods: avoidedFoodsText.split(',').map(s => s.trim()).filter(Boolean),
+      preferredFoods: preferredFoodsText.split(',').map((s) => s.trim()).filter(Boolean),
+      avoidedFoods: avoidedFoodsText.split(',').map((s) => s.trim()).filter(Boolean),
     })
 
     addToast(`Updated ${name.trim()}'s profile!`, 'success')
@@ -81,60 +100,62 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs animate-fade-in overflow-y-auto">
-      <div className="relative w-full max-w-lg rounded-2xl bg-card shadow-2xl border border-foreground/10 my-0 max-h-[calc(100dvh-2rem)] overflow-y-auto">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-foreground/10 px-6 py-4 bg-background/40">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs animate-fade-in">
+      <div className="relative flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-foreground/10 bg-card shadow-2xl">
+        {/* Sticky Header */}
+        <div className="shrink-0 flex items-center justify-between border-b border-foreground/10 bg-background/40 px-6 py-4">
           <div>
-            <h3 className="font-display text-xl font-bold text-foreground">
-              Edit Pet Profile
-            </h3>
+            <h3 className="font-display text-xl font-bold text-foreground">Edit Pet Profile</h3>
             <p className="text-xs text-foreground/70">
-              Update {pet.name}'s details, weight, and targets
+              Update {pet.name}&apos;s photo, details, weight, and targets
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="rounded-full p-1.5 text-foreground/60 hover:bg-brand-dark/10 hover:text-foreground transition"
+            className="rounded-full p-1.5 text-foreground/60 hover:bg-brand-dark/10 hover:text-foreground transition cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          <label className="block text-sm font-semibold text-foreground">
-            Sex (Gender)
-            <select value={sex} onChange={(event) => setSex(event.target.value as typeof sex)} className="mt-2 w-full rounded-xl border border-border bg-card px-4 py-3 text-base text-foreground">
-              <option value="unknown">Unknown / Prefer not to say</option>
-              <option value="male">Male</option>
-              <option value="female">Female</option>
-            </select>
-          </label>
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-foreground/70 mb-1.5">
-              Name
-            </label>
-            <input
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-xl border border-foreground/20 bg-background/30 px-3.5 py-2.5 text-sm font-semibold text-foreground focus:border-brand-sage focus:outline-none focus:ring-2 focus:ring-brand-sage/20"
-            />
-          </div>
+        {/* Scrollable Form Body */}
+        <form id="edit-pet-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-4">
+          <PetAvatarPicker
+            species={species}
+            petName={name}
+            avatarUrl={avatarUrl}
+            avatarEmoji={avatarEmoji}
+            onChange={({ avatarUrl: nextUrl, avatarEmoji: nextEmoji }) => {
+              setAvatarUrl(nextUrl)
+              setAvatarEmoji(nextEmoji)
+            }}
+          />
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-foreground/70 mb-1.5">
+              <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-foreground/70">
+                Name
+              </label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full rounded-xl border border-foreground/20 bg-background/40 px-3.5 py-2.5 text-sm font-semibold text-foreground focus:border-brand-sage focus:outline-none focus:ring-2 focus:ring-brand-sage/20"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-foreground/70">
                 Species
               </label>
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => handleSpeciesChange('dog')}
-                  className={`flex-1 flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-semibold transition ${
+                  className={`flex-1 flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition cursor-pointer ${
                     species === 'dog'
                       ? 'border-brand-sage bg-brand-sage/15 text-brand-accent'
                       : 'border-foreground/15 text-foreground/70'
@@ -145,7 +166,7 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
                 <button
                   type="button"
                   onClick={() => handleSpeciesChange('cat')}
-                  className={`flex-1 flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-semibold transition ${
+                  className={`flex-1 flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition cursor-pointer ${
                     species === 'cat'
                       ? 'border-brand-sage bg-brand-sage/15 text-brand-accent'
                       : 'border-foreground/15 text-foreground/70'
@@ -155,44 +176,31 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
                 </button>
               </div>
             </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-foreground/70 mb-1.5">
-                Avatar Emoji
-              </label>
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 custom-scrollbar">
-                {AVATAR_OPTIONS.slice(0, 5).map((emoji) => (
-                  <button
-                    key={emoji}
-                    type="button"
-                    onClick={() => setAvatarEmoji(emoji)}
-                    className={`h-9 w-9 shrink-0 text-base rounded-lg border flex items-center justify-center transition ${
-                      avatarEmoji === emoji
-                        ? 'border-brand-sage bg-brand-sage/20 ring-1 ring-brand-sage'
-                        : 'border-foreground/15 bg-card hover:bg-background'
-                    }`}
-                  >
-                    {emoji}
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
 
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-foreground/70 mb-1.5">
+            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-foreground/70">
               Breed
             </label>
-            <select aria-label="Breed" value={breed} onChange={(event) => setBreed(event.target.value)} className="w-full">
-                  <option value="">Select a breed</option>
-                  {breed && !breeds.includes(breed) && <option value={breed}>{breed}</option>}
-                  {breeds.map((item) => <option key={item} value={item}>{item}</option>)}
-                </select>
+            <select
+              aria-label="Breed"
+              value={breed}
+              onChange={(event) => setBreed(event.target.value)}
+              className="w-full rounded-xl border border-foreground/20 bg-background/40 px-3.5 py-2.5 text-sm font-medium text-foreground focus:border-brand-sage focus:outline-none"
+            >
+              <option value="">Select a breed</option>
+              {breed && !breeds.includes(breed) && <option value={breed}>{breed}</option>}
+              {breeds.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-foreground/70 mb-1.5">
+              <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-foreground/70">
                 Age
               </label>
               <div className="flex gap-1.5">
@@ -203,13 +211,13 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
                   required
                   value={ageValue}
                   onChange={(e) => setAgeValue(e.target.value)}
-                  className="w-full rounded-xl border border-foreground/20 bg-background/30 px-3 py-2 text-sm font-semibold text-foreground focus:border-brand-sage focus:outline-none"
+                  className="w-full rounded-xl border border-foreground/20 bg-background/40 px-3 py-2 text-sm font-semibold text-foreground focus:border-brand-sage focus:outline-none"
                 />
                 <select
                   aria-label="Age unit"
                   value={ageUnit}
                   onChange={(e) => setAgeUnit(e.target.value as 'years' | 'months')}
-                  className="rounded-xl border border-foreground/20 bg-background/30 px-2 py-2 text-xs font-semibold text-foreground"
+                  className="rounded-xl border border-foreground/20 bg-background/40 px-2 py-2 text-xs font-semibold text-foreground"
                 >
                   <option value="years">Yrs</option>
                   <option value="months">Mo</option>
@@ -218,7 +226,7 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-foreground/70 mb-1.5">
+              <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-foreground/70">
                 Weight (kg)
               </label>
               <input
@@ -228,20 +236,42 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
                 required
                 value={weight}
                 onChange={(e) => setWeight(e.target.value)}
-                className="w-full rounded-xl border border-foreground/20 bg-background/30 px-3 py-2 text-sm font-semibold text-foreground focus:border-brand-sage focus:outline-none focus:ring-2 focus:ring-brand-sage/20"
+                className="w-full rounded-xl border border-foreground/20 bg-background/40 px-3 py-2 text-sm font-semibold text-foreground focus:border-brand-sage focus:outline-none focus:ring-2 focus:ring-brand-sage/20"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-foreground/70 mb-1.5">
+            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-foreground/70">
+              Sex (Gender)
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {SEX_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setSex(opt.value)}
+                  className={`rounded-xl border py-2 text-xs font-semibold transition cursor-pointer ${
+                    sex === opt.value
+                      ? 'border-brand-sage bg-brand-sage/15 text-brand-accent'
+                      : 'border-foreground/15 text-foreground/70'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-foreground/70">
               Neutered / Spayed (Kapon)
             </label>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setNeutered(true)}
-                className={`py-2 text-xs font-semibold rounded-xl border transition ${
+                className={`rounded-xl border py-2 text-xs font-semibold transition cursor-pointer ${
                   neutered
                     ? 'border-brand-sage bg-brand-sage/15 text-brand-accent'
                     : 'border-foreground/15 text-foreground/70'
@@ -252,7 +282,7 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
               <button
                 type="button"
                 onClick={() => setNeutered(false)}
-                className={`py-2 text-xs font-semibold rounded-xl border transition ${
+                className={`rounded-xl border py-2 text-xs font-semibold transition cursor-pointer ${
                   !neutered
                     ? 'border-brand-sage bg-brand-sage/15 text-brand-accent'
                     : 'border-foreground/15 text-foreground/70'
@@ -263,8 +293,8 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
             </div>
           </div>
 
-          {/* Dietary Preferences (Optional) */}
-          <div className="space-y-2.5 rounded-xl border border-foreground/10 bg-background/20 p-3">
+          {/* Dietary Preferences */}
+          <div className="space-y-2.5 rounded-xl border border-foreground/10 bg-background/30 p-3.5">
             <label className="block text-xs font-bold uppercase tracking-wider text-foreground/70">
               Diet Preference <span className="font-normal normal-case text-foreground/50">(optional)</span>
             </label>
@@ -280,7 +310,7 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
                   key={opt.value}
                   type="button"
                   onClick={() => setDietaryPreference(opt.value)}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
                     dietaryPreference === opt.value
                       ? 'border-brand-sage bg-brand-sage/15 text-brand-accent ring-1 ring-brand-sage/30'
                       : 'border-foreground/15 bg-card text-foreground/70 hover:border-foreground/30'
@@ -291,9 +321,9 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
               ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-2 pt-0.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
               <div>
-                <label className="block text-[11px] font-semibold text-foreground/60 mb-1">
+                <label className="mb-1 block text-[11px] font-semibold text-foreground/65">
                   Preferred / Favorite Foods
                 </label>
                 <input
@@ -305,7 +335,7 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-foreground/60 mb-1">
+                <label className="mb-1 block text-[11px] font-semibold text-foreground/65">
                   Foods to Avoid
                 </label>
                 <input
@@ -317,65 +347,61 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
                 />
               </div>
             </div>
-            <p className="text-[10px] text-foreground/50">
-              Comma-separated. Mealie AI will personalize food recommendations based on these.
-            </p>
-          </div>
-
-          {/* Actions */}
-          <div className="flex items-center justify-between border-t border-foreground/10 pt-4">
-            <button
-              type="button"
-              onClick={() => setShowDeleteConfirm(true)}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-destructive hover:underline"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Remove Pet
-            </button>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-xl border border-foreground/20 px-4 py-2 text-xs font-semibold text-foreground hover:bg-background"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-brand-sage px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-brand-sage/90"
-              >
-                <Save className="h-3.5 w-3.5" />
-                Save Changes
-              </button>
-            </div>
           </div>
         </form>
 
+        {/* Sticky Footer Actions */}
+        <div className="shrink-0 flex items-center justify-between border-t border-foreground/10 bg-card px-6 py-4">
+          <button
+            type="button"
+            onClick={() => setShowDeleteConfirm(true)}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-destructive hover:underline cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Remove Pet
+          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-foreground/20 px-4 py-2 text-xs font-semibold text-foreground hover:bg-background cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="edit-pet-form"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-brand-sage px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-brand-sage/90 cursor-pointer"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Save Changes
+            </button>
+          </div>
+        </div>
+
         {/* Delete Confirmation Overlay */}
         {showDeleteConfirm && (
-          <div className="absolute inset-0 bg-card/95 p-6 flex flex-col justify-center items-center text-center animate-fade-in">
-            <div className="h-12 w-12 rounded-full bg-brand-alert/10 flex items-center justify-center text-destructive mb-3">
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-card/95 p-6 text-center animate-fade-in">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-brand-alert/10 text-destructive">
               <AlertTriangle className="h-6 w-6" />
             </div>
-            <h4 className="font-display text-lg font-bold text-foreground">
-              Remove {pet.name}?
-            </h4>
-            <p className="mt-1 text-xs text-foreground/70 max-w-xs">
+            <h4 className="font-display text-lg font-bold text-foreground">Remove {pet.name}?</h4>
+            <p className="mt-1 max-w-xs text-xs text-foreground/70">
               This will remove {pet.name} and their logged meals, weight logs, and tasks. This action cannot be undone.
             </p>
             <div className="mt-5 flex gap-3">
               <button
                 type="button"
                 onClick={() => setShowDeleteConfirm(false)}
-                className="rounded-xl border border-foreground/20 px-4 py-2 text-xs font-semibold text-foreground hover:bg-background"
+                className="rounded-xl border border-foreground/20 px-4 py-2 text-xs font-semibold text-foreground hover:bg-background cursor-pointer"
               >
                 Keep Pet
               </button>
               <button
                 type="button"
                 onClick={handleDelete}
-                className="rounded-xl bg-brand-alert px-4 py-2 text-xs font-bold text-white hover:bg-brand-alert/90 shadow-xs"
+                className="rounded-xl bg-brand-alert px-4 py-2 text-xs font-bold text-white hover:bg-brand-alert/90 shadow-xs cursor-pointer"
               >
                 Yes, Remove
               </button>

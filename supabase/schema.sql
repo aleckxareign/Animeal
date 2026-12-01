@@ -1,40 +1,21 @@
 -- ==============================================================================
--- Animeal Production Database Schema for Supabase (PostgreSQL)
--- Optimized for high performance, strict data integrity, zero redundancy,
--- space efficiency, and bulletproof Row Level Security (RLS).
+-- AniMeal Production Database Schema for Supabase (PostgreSQL)
+-- Non-destructive & 100% idempotent — safe to run on a fresh database OR re-run
+-- on an existing database without losing users, pets, or logs.
 --
 -- Instructions:
--- Paste this script into your Supabase Dashboard:
--- Supabase Dashboard -> SQL Editor -> New Query -> Run
+-- Supabase Dashboard -> SQL Editor -> New Query -> Paste -> Run
 -- ==============================================================================
-
--- ──────────────────────────────────────────────────────────────────────────────
--- 0. CLEAN RESET: DROP EXISTING TABLES & TRIGGERS (FRESH INSTALL)
--- ──────────────────────────────────────────────────────────────────────────────
-DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
-DROP FUNCTION IF EXISTS public.handle_new_user() CASCADE;
-DROP FUNCTION IF EXISTS public.set_updated_at() CASCADE;
-
-DROP TABLE IF EXISTS public.chat_conversations CASCADE;
-DROP TABLE IF EXISTS public.household_members CASCADE;
-DROP TABLE IF EXISTS public.care_tasks CASCADE;
-DROP TABLE IF EXISTS public.weight_logs CASCADE;
-DROP TABLE IF EXISTS public.hydration_logs CASCADE;
-DROP TABLE IF EXISTS public.feeding_logs CASCADE;
-DROP TABLE IF EXISTS public.foods CASCADE;
-DROP TABLE IF EXISTS public.vets CASCADE;
-DROP TABLE IF EXISTS public.pets CASCADE;
-DROP TABLE IF EXISTS public.profiles CASCADE;
 
 -- ──────────────────────────────────────────────────────────────────────────────
 -- 1. EXTENSIONS
 -- ──────────────────────────────────────────────────────────────────────────────
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS "pg_trgm"; -- Enables fast fuzzy search for foods & clinics
+CREATE EXTENSION IF NOT EXISTS "pg_trgm";
 
 -- ──────────────────────────────────────────────────────────────────────────────
--- 2. AUTOMATIC TIMESTAMP TRIGGER FUNCTION
+-- 2. SHARED TRIGGER FUNCTION (updated_at)
 -- ──────────────────────────────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER AS $$
@@ -45,9 +26,9 @@ END;
 $$ LANGUAGE plpgsql;
 
 -- ──────────────────────────────────────────────────────────────────────────────
--- 3. PROFILES TABLE (Extends Supabase auth.users)
+-- 3. PROFILES (Extends Supabase auth.users)
 -- ──────────────────────────────────────────────────────────────────────────────
-CREATE TABLE public.profiles (
+CREATE TABLE IF NOT EXISTS public.profiles (
   id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   email TEXT NOT NULL,
   full_name TEXT,
@@ -56,7 +37,6 @@ CREATE TABLE public.profiles (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Trigger: Automatically create or update profile when a user signs up
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -78,18 +58,30 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 
+DROP TRIGGER IF EXISTS update_profiles_updated_at ON public.profiles;
 CREATE TRIGGER update_profiles_updated_at
   BEFORE UPDATE ON public.profiles
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
+-- Backfill profiles for any existing auth.users rows
+INSERT INTO public.profiles (id, email, full_name, avatar_url)
+SELECT
+  u.id,
+  COALESCE(u.email, ''),
+  COALESCE(u.raw_user_meta_data->>'full_name', split_part(COALESCE(u.email, ''), '@', 1), 'Pet Parent'),
+  COALESCE(u.raw_user_meta_data->>'avatar_url', '')
+FROM auth.users u
+ON CONFLICT (id) DO NOTHING;
+
 -- ──────────────────────────────────────────────────────────────────────────────
--- 4. PETS TABLE
+-- 4. PETS
 -- ──────────────────────────────────────────────────────────────────────────────
-CREATE TABLE public.pets (
+CREATE TABLE IF NOT EXISTS public.pets (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
@@ -111,14 +103,22 @@ CREATE TABLE public.pets (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+ALTER TABLE public.pets
+  ADD COLUMN IF NOT EXISTS sex TEXT NOT NULL DEFAULT 'unknown',
+  ADD COLUMN IF NOT EXISTS dietary_preference TEXT NOT NULL DEFAULT 'any',
+  ADD COLUMN IF NOT EXISTS preferred_foods TEXT[] NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS avoided_foods TEXT[] NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+
+DROP TRIGGER IF EXISTS update_pets_updated_at ON public.pets;
 CREATE TRIGGER update_pets_updated_at
   BEFORE UPDATE ON public.pets
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 -- ──────────────────────────────────────────────────────────────────────────────
--- 5. FEEDING LOGS TABLE ("Napakain ko na!" & Calorie Tracking)
+-- 5. FEEDING LOGS ("Napakain ako" & Calorie Tracking)
 -- ──────────────────────────────────────────────────────────────────────────────
-CREATE TABLE public.feeding_logs (
+CREATE TABLE IF NOT EXISTS public.feeding_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   pet_id UUID NOT NULL REFERENCES public.pets(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -126,22 +126,26 @@ CREATE TABLE public.feeding_logs (
   food_name TEXT NOT NULL,
   brand TEXT,
   portion_g NUMERIC(6, 2) NOT NULL CHECK (portion_g >= 0),
+  portion_amount NUMERIC(6, 2) CHECK (portion_amount IS NULL OR portion_amount >= 0),
   portion_unit TEXT DEFAULT 'g' CHECK (portion_unit IN ('g', 'scoop', 'can', 'piece', 'cup', 'tbsp')),
   calories_consumed NUMERIC(6, 2) NOT NULL CHECK (calories_consumed >= 0),
   protein_g NUMERIC(6, 2) DEFAULT 0 CHECK (protein_g >= 0),
   fat_g NUMERIC(6, 2) DEFAULT 0 CHECK (fat_g >= 0),
   fiber_g NUMERIC(6, 2) DEFAULT 0 CHECK (fiber_g >= 0),
   fed_by_name TEXT DEFAULT 'Owner',
-  undone BOOLEAN NOT NULL DEFAULT false, -- Supports one-click undo for duplicate feeding
+  undone BOOLEAN NOT NULL DEFAULT false,
   fed_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+ALTER TABLE public.feeding_logs
+  ADD COLUMN IF NOT EXISTS portion_amount NUMERIC(6, 2) CHECK (portion_amount IS NULL OR portion_amount >= 0);
+
 -- ──────────────────────────────────────────────────────────────────────────────
--- 6. FOOD CATALOG & CUSTOM FOODS TABLE
+-- 6. FOODS (Verified Public Catalog + User Custom Foods)
 -- ──────────────────────────────────────────────────────────────────────────────
-CREATE TABLE public.foods (
+CREATE TABLE IF NOT EXISTS public.foods (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE, -- NULL for verified public catalog foods
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   brand TEXT NOT NULL,
   species TEXT[] NOT NULL DEFAULT '{"dog"}',
@@ -163,14 +167,15 @@ CREATE TABLE public.foods (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+DROP TRIGGER IF EXISTS update_foods_updated_at ON public.foods;
 CREATE TRIGGER update_foods_updated_at
   BEFORE UPDATE ON public.foods
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 -- ──────────────────────────────────────────────────────────────────────────────
--- 7. CARE SCHEDULE & TASKS TABLE
+-- 7. CARE TASKS & SCHEDULES
 -- ──────────────────────────────────────────────────────────────────────────────
-CREATE TABLE public.care_tasks (
+CREATE TABLE IF NOT EXISTS public.care_tasks (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   pet_id UUID NOT NULL REFERENCES public.pets(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -192,14 +197,15 @@ CREATE TABLE public.care_tasks (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+DROP TRIGGER IF EXISTS update_care_tasks_updated_at ON public.care_tasks;
 CREATE TRIGGER update_care_tasks_updated_at
   BEFORE UPDATE ON public.care_tasks
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 -- ──────────────────────────────────────────────────────────────────────────────
--- 8. DAILY HYDRATION LOGS TABLE
+-- 8. HYDRATION LOGS
 -- ──────────────────────────────────────────────────────────────────────────────
-CREATE TABLE public.hydration_logs (
+CREATE TABLE IF NOT EXISTS public.hydration_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   pet_id UUID NOT NULL REFERENCES public.pets(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -208,9 +214,9 @@ CREATE TABLE public.hydration_logs (
 );
 
 -- ──────────────────────────────────────────────────────────────────────────────
--- 9. WEIGHT PROGRESSION LOGS TABLE
+-- 9. WEIGHT LOGS
 -- ──────────────────────────────────────────────────────────────────────────────
-CREATE TABLE public.weight_logs (
+CREATE TABLE IF NOT EXISTS public.weight_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   pet_id UUID NOT NULL REFERENCES public.pets(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -220,9 +226,9 @@ CREATE TABLE public.weight_logs (
 );
 
 -- ──────────────────────────────────────────────────────────────────────────────
--- 10. SHARED HOUSEHOLD MEMBERS TABLE
+-- 10. HOUSEHOLD MEMBERS
 -- ──────────────────────────────────────────────────────────────────────────────
-CREATE TABLE public.household_members (
+CREATE TABLE IF NOT EXISTS public.household_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
@@ -236,14 +242,15 @@ CREATE TABLE public.household_members (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+DROP TRIGGER IF EXISTS update_household_updated_at ON public.household_members;
 CREATE TRIGGER update_household_updated_at
   BEFORE UPDATE ON public.household_members
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 -- ──────────────────────────────────────────────────────────────────────────────
--- 11. ASK MEALIE AI CHAT CONVERSATIONS TABLE
+-- 11. ASK MEALIE AI CHAT CONVERSATIONS (One per user + pet)
 -- ──────────────────────────────────────────────────────────────────────────────
-CREATE TABLE public.chat_conversations (
+CREATE TABLE IF NOT EXISTS public.chat_conversations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   pet_id UUID REFERENCES public.pets(id) ON DELETE SET NULL,
@@ -251,17 +258,35 @@ CREATE TABLE public.chat_conversations (
   messages JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW(),
-  CONSTRAINT unique_user_chat UNIQUE (user_id) -- Consolidates conversation per user to save space
+  CONSTRAINT unique_user_pet_chat UNIQUE NULLS NOT DISTINCT (user_id, pet_id)
 );
 
+-- Upgrade legacy unique_user_chat constraint if present
+ALTER TABLE public.chat_conversations
+  DROP CONSTRAINT IF EXISTS unique_user_chat;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'unique_user_pet_chat'
+      AND conrelid = 'public.chat_conversations'::regclass
+  ) THEN
+    ALTER TABLE public.chat_conversations
+      ADD CONSTRAINT unique_user_pet_chat UNIQUE NULLS NOT DISTINCT (user_id, pet_id);
+  END IF;
+END $$;
+
+DROP TRIGGER IF EXISTS update_chat_conversations_updated_at ON public.chat_conversations;
 CREATE TRIGGER update_chat_conversations_updated_at
   BEFORE UPDATE ON public.chat_conversations
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 -- ──────────────────────────────────────────────────────────────────────────────
--- 12. VETERINARY CLINICS DIRECTORY TABLE
+-- 12. VETERINARY CLINICS DIRECTORY
 -- ──────────────────────────────────────────────────────────────────────────────
-CREATE TABLE public.vets (
+CREATE TABLE IF NOT EXISTS public.vets (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL,
   address TEXT NOT NULL,
@@ -280,53 +305,52 @@ CREATE TABLE public.vets (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+DROP TRIGGER IF EXISTS update_vets_updated_at ON public.vets;
 CREATE TRIGGER update_vets_updated_at
   BEFORE UPDATE ON public.vets
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 -- ==============================================================================
--- HIGH-PERFORMANCE DATABASE INDEXES (Fast Queries, Zero Sequential Scans)
+-- INDEXES
 -- ==============================================================================
-CREATE INDEX idx_profiles_email ON public.profiles(email);
+CREATE INDEX IF NOT EXISTS idx_profiles_email ON public.profiles(email);
 
-CREATE INDEX idx_pets_user_id ON public.pets(user_id);
-CREATE INDEX idx_pets_user_created ON public.pets(user_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_pets_user_id ON public.pets(user_id);
+CREATE INDEX IF NOT EXISTS idx_pets_user_created ON public.pets(user_id, created_at ASC);
 
--- Feeding Logs (Optimized for today's logs & calendar history)
-CREATE INDEX idx_feeding_logs_user_pet_fed ON public.feeding_logs(user_id, pet_id, fed_at DESC);
-CREATE INDEX idx_feeding_logs_active ON public.feeding_logs(user_id, pet_id, fed_at DESC) WHERE undone = false;
+CREATE INDEX IF NOT EXISTS idx_feeding_logs_user_pet_fed ON public.feeding_logs(user_id, pet_id, fed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_feeding_logs_active ON public.feeding_logs(user_id, pet_id, fed_at DESC) WHERE undone = false;
 
--- Foods Catalog (Fuzzy Search & GIN Filters)
-CREATE INDEX idx_foods_brand_name_trgm ON public.foods USING GIN (name gin_trgm_ops, brand gin_trgm_ops);
-CREATE INDEX idx_foods_species_gin ON public.foods USING GIN(species);
-CREATE INDEX idx_foods_lifestage_gin ON public.foods USING GIN(life_stage_suitability);
-CREATE INDEX idx_foods_verified ON public.foods(verified, category);
-CREATE INDEX idx_foods_user_id ON public.foods(user_id) WHERE user_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_foods_brand_name_trgm ON public.foods USING GIN (name gin_trgm_ops, brand gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_foods_species_gin ON public.foods USING GIN(species);
+CREATE INDEX IF NOT EXISTS idx_foods_lifestage_gin ON public.foods USING GIN(life_stage_suitability);
+CREATE INDEX IF NOT EXISTS idx_foods_verified ON public.foods(verified, category);
+CREATE INDEX IF NOT EXISTS idx_foods_user_id ON public.foods(user_id) WHERE user_id IS NOT NULL;
 
--- Care Tasks
-CREATE INDEX idx_care_tasks_user_due ON public.care_tasks(user_id, due_date ASC);
-CREATE INDEX idx_care_tasks_pet_completed ON public.care_tasks(pet_id, completed);
+CREATE INDEX IF NOT EXISTS idx_care_tasks_user_due ON public.care_tasks(user_id, due_date ASC);
+CREATE INDEX IF NOT EXISTS idx_care_tasks_pet_completed ON public.care_tasks(pet_id, completed);
 
--- Hydration & Weight Logs
-CREATE INDEX idx_hydration_logs_pet_time ON public.hydration_logs(pet_id, logged_at DESC);
-CREATE INDEX idx_weight_logs_pet_time ON public.weight_logs(pet_id, logged_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hydration_logs_pet_time ON public.hydration_logs(pet_id, logged_at DESC);
+CREATE INDEX IF NOT EXISTS idx_weight_logs_pet_time ON public.weight_logs(pet_id, logged_at DESC);
 
--- Shared Household & Chat
-CREATE INDEX idx_household_user_id ON public.household_members(user_id, created_at ASC);
-CREATE INDEX idx_chat_conversations_user ON public.chat_conversations(user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_household_user_id ON public.household_members(user_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_user ON public.chat_conversations(user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_user_pet ON public.chat_conversations(user_id, pet_id);
 
--- Vets Directory
-CREATE INDEX idx_vets_city ON public.vets(city);
-CREATE INDEX idx_vets_emergency ON public.vets(emergency) WHERE emergency = true;
-CREATE INDEX idx_vets_name_trgm ON public.vets USING GIN (name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_vets_city ON public.vets(city);
+CREATE INDEX IF NOT EXISTS idx_vets_emergency ON public.vets(emergency) WHERE emergency = true;
+CREATE INDEX IF NOT EXISTS idx_vets_name_trgm ON public.vets USING GIN (name gin_trgm_ops);
 
 -- ==============================================================================
--- ROW LEVEL SECURITY (RLS) POLICIES
--- Complete isolation: users only see and edit their own data.
+-- ROW LEVEL SECURITY (RLS) POLICIES (Idempotent Drop + Create)
 -- ==============================================================================
 
 -- 1. Profiles
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can view own profile" ON public.profiles;
+DROP POLICY IF EXISTS "Users can update own profile" ON public.profiles;
+DROP POLICY IF EXISTS "Users can insert own profile" ON public.profiles;
+
 CREATE POLICY "Users can view own profile" ON public.profiles
   FOR SELECT USING (auth.uid() = id);
 CREATE POLICY "Users can update own profile" ON public.profiles
@@ -336,84 +360,100 @@ CREATE POLICY "Users can insert own profile" ON public.profiles
 
 -- 2. Pets
 ALTER TABLE public.pets ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can manage own pets" ON public.pets;
 CREATE POLICY "Users can manage own pets" ON public.pets
   FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- 3. Feeding Logs
 ALTER TABLE public.feeding_logs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can manage own feeding logs" ON public.feeding_logs;
 CREATE POLICY "Users can manage own feeding logs" ON public.feeding_logs
   FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- 4. Foods
 ALTER TABLE public.foods ENABLE ROW LEVEL SECURITY;
--- Verified catalog foods are readable by any authenticated user
+DROP POLICY IF EXISTS "Allow read access to public verified foods" ON public.foods;
+DROP POLICY IF EXISTS "Users can manage custom foods" ON public.foods;
+
 CREATE POLICY "Allow read access to public verified foods" ON public.foods
   FOR SELECT USING (verified = true OR auth.uid() = user_id);
--- Users can insert, update, delete their own custom foods
 CREATE POLICY "Users can manage custom foods" ON public.foods
   FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- 5. Care Tasks
 ALTER TABLE public.care_tasks ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can manage own care tasks" ON public.care_tasks;
 CREATE POLICY "Users can manage own care tasks" ON public.care_tasks
   FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- 6. Hydration Logs
 ALTER TABLE public.hydration_logs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can manage own hydration logs" ON public.hydration_logs;
 CREATE POLICY "Users can manage own hydration logs" ON public.hydration_logs
   FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- 7. Weight Logs
 ALTER TABLE public.weight_logs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can manage own weight logs" ON public.weight_logs;
 CREATE POLICY "Users can manage own weight logs" ON public.weight_logs
   FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- 8. Household Members
 ALTER TABLE public.household_members ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can manage own household members" ON public.household_members;
 CREATE POLICY "Users can manage own household members" ON public.household_members
   FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- 9. Chat Conversations
 ALTER TABLE public.chat_conversations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can manage own chat conversations" ON public.chat_conversations;
 CREATE POLICY "Users can manage own chat conversations" ON public.chat_conversations
   FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- 10. Vets Directory
 ALTER TABLE public.vets ENABLE ROW LEVEL SECURITY;
--- All authenticated users can view the verified veterinary directory
+DROP POLICY IF EXISTS "Allow public read access to verified vets" ON public.vets;
+DROP POLICY IF EXISTS "Authenticated users can insert vets" ON public.vets;
+
 CREATE POLICY "Allow public read access to verified vets" ON public.vets
   FOR SELECT USING (true);
 CREATE POLICY "Authenticated users can insert vets" ON public.vets
   FOR INSERT WITH CHECK (auth.role() = 'authenticated');
 
 -- ==============================================================================
--- STORAGE BUCKETS & POLICIES (Pet Avatars & Food Scanner Images)
+-- STORAGE BUCKETS & OWNER-SCOPED POLICIES
 -- ==============================================================================
 INSERT INTO storage.buckets (id, name, public)
-VALUES 
+VALUES
   ('pet-avatars', 'pet-avatars', true),
   ('food-scans', 'food-scans', false)
 ON CONFLICT (id) DO UPDATE SET public = EXCLUDED.public;
 
--- Storage RLS: Pet Avatars (Public read, authenticated upload/modify)
+DROP POLICY IF EXISTS "Public can view pet avatars" ON storage.objects;
+DROP POLICY IF EXISTS "Users can upload pet avatars" ON storage.objects;
+DROP POLICY IF EXISTS "Users can update and delete pet avatars" ON storage.objects;
+DROP POLICY IF EXISTS "Users can manage own pet avatars" ON storage.objects;
+DROP POLICY IF EXISTS "Users can manage own food scans" ON storage.objects;
+
 CREATE POLICY "Public can view pet avatars" ON storage.objects
   FOR SELECT USING (bucket_id = 'pet-avatars');
 
-CREATE POLICY "Users can upload pet avatars" ON storage.objects
-  FOR INSERT WITH CHECK (
-    bucket_id = 'pet-avatars' AND
-    auth.role() = 'authenticated'
-  );
-
-CREATE POLICY "Users can update and delete pet avatars" ON storage.objects
+CREATE POLICY "Users can manage own pet avatars" ON storage.objects
   FOR ALL USING (
     bucket_id = 'pet-avatars' AND
-    auth.role() = 'authenticated'
+    auth.uid()::text = (storage.foldername(name))[1]
+  )
+  WITH CHECK (
+    bucket_id = 'pet-avatars' AND
+    auth.uid()::text = (storage.foldername(name))[1]
   );
 
--- Storage RLS: Food Scans (Private to user)
 CREATE POLICY "Users can manage own food scans" ON storage.objects
   FOR ALL USING (
+    bucket_id = 'food-scans' AND
+    auth.uid()::text = (storage.foldername(name))[1]
+  )
+  WITH CHECK (
     bucket_id = 'food-scans' AND
     auth.uid()::text = (storage.foldername(name))[1]
   );

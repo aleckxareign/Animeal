@@ -47,6 +47,7 @@ export const supabaseDb = {
         avoidedFoods: row.avoided_foods || [],
         lifeStage: row.life_stage,
         avatarEmoji: row.avatar_emoji || (row.species === 'cat' ? '🐱' : '🐕'),
+        avatarUrl: row.avatar_url || undefined,
         dailyCalorieTarget: Number(row.daily_rer_target),
         waterGoal: Number(row.water_goal_ml),
         createdAt: row.created_at,
@@ -76,6 +77,7 @@ export const supabaseDb = {
           avoided_foods: pet.avoidedFoods || [],
           life_stage: pet.lifeStage,
           avatar_emoji: pet.avatarEmoji,
+          avatar_url: pet.avatarUrl || null,
           daily_rer_target: pet.dailyCalorieTarget,
           water_goal_ml: pet.waterGoal,
         })
@@ -99,6 +101,7 @@ export const supabaseDb = {
         avoidedFoods: data.avoided_foods || [],
         lifeStage: data.life_stage,
         avatarEmoji: data.avatar_emoji,
+        avatarUrl: data.avatar_url || undefined,
         dailyCalorieTarget: Number(data.daily_rer_target),
         waterGoal: Number(data.water_goal_ml),
         createdAt: data.created_at,
@@ -125,6 +128,7 @@ export const supabaseDb = {
       if (updates.avoidedFoods !== undefined) payload.avoided_foods = updates.avoidedFoods
       if (updates.lifeStage !== undefined) payload.life_stage = updates.lifeStage
       if (updates.avatarEmoji !== undefined) payload.avatar_emoji = updates.avatarEmoji
+      if (updates.avatarUrl !== undefined) payload.avatar_url = updates.avatarUrl || null
       if (updates.dailyCalorieTarget !== undefined) payload.daily_rer_target = updates.dailyCalorieTarget
       if (updates.waterGoal !== undefined) payload.water_goal_ml = updates.waterGoal
       payload.updated_at = new Date().toISOString()

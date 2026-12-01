@@ -4,6 +4,7 @@ import Button from '../ui/button'
 import { Badge } from '../ui/badge'
 import { useApp } from '../../context/AppContext'
 import { useAuth } from '../../context/AuthContext'
+import PetAvatar from '../meal-tracker/PetAvatar'
 
 export default function Hero({ className = '' }: { className?: string }) {
   const { isLoggedIn } = useAuth()
@@ -145,9 +146,13 @@ export default function Hero({ className = '' }: { className?: string }) {
               <>
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 text-sm landing-wide:text-base">
                   <div className="flex items-center gap-2.5">
-                    <span className="flex size-8 shrink-0 items-center landing-wide:size-10 justify-center rounded-full bg-amber-100 dark:bg-amber-500/15 text-base">
-                      {realPet.avatarEmoji || (realPet.species === 'cat' ? '🐈' : '🐕')}
-                    </span>
+                    <PetAvatar
+                      avatarUrl={realPet.avatarUrl}
+                      avatarEmoji={realPet.avatarEmoji}
+                      species={realPet.species}
+                      name={realPet.name}
+                      size="md"
+                    />
                     <div>
                       <p className="font-bold text-foreground leading-none">{realPet.name}&apos;s Plate</p>
                       <p className="text-xs text-foreground/75 landing-wide:text-sm mt-0.5">

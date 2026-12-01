@@ -12,12 +12,12 @@ import {
   Moon,
   Sun,
   HelpCircle,
-  Sparkles,
   Compass,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { useApp } from '../../context/AppContext'
 import { useTheme } from '../../context/ThemeContext'
+import PetAvatar from '../meal-tracker/PetAvatar'
 import Button from '../ui/button'
 import { Badge } from '../ui/badge'
 import ProfileModal from '../profile/ProfileModal'
@@ -207,7 +207,7 @@ export default function Navbar() {
               )}
             </li>
 
-            <li>
+            <li id="tour-find-vets">
               <Link to="/#nearby-vets" className="transition-colors hover:text-brand-accent">
                 Find Vets
               </Link>
@@ -239,7 +239,13 @@ export default function Navbar() {
                 className="flex items-center gap-2 rounded-full border border-border/80 dark:border-border bg-background/60 dark:bg-card px-3.5 py-1.5 text-sm font-medium text-foreground dark:text-white shadow-2xs transition hover:bg-card dark:hover:bg-slate-700 hover:border-brand-sage/40"
                 title={`Active Pet: ${activePet.name}`}
               >
-                <span className="text-base">{activePet.avatarEmoji}</span>
+                <PetAvatar
+                  avatarUrl={activePet.avatarUrl}
+                  avatarEmoji={activePet.avatarEmoji}
+                  species={activePet.species}
+                  name={activePet.name}
+                  size="xs"
+                />
                 <span className="max-w-[120px] truncate font-bold">{activePet.name}</span>
                 <span className="shrink-0 text-xs text-foreground/60 dark:text-muted-foreground">({activePet.weight} kg)</span>
               </Link>
@@ -400,7 +406,13 @@ export default function Navbar() {
             {activePet && (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-background dark:bg-card p-3.5 text-sm">
                 <div className="flex items-center gap-2 font-bold text-foreground dark:text-white">
-                  <span className="text-xl">{activePet.avatarEmoji}</span>
+                  <PetAvatar
+                    avatarUrl={activePet.avatarUrl}
+                    avatarEmoji={activePet.avatarEmoji}
+                    species={activePet.species}
+                    name={activePet.name}
+                    size="sm"
+                  />
                   <span>{activePet.name} ({activePet.breed})</span>
                 </div>
                 <Link to="/meal-tracker" onClick={closeAll} className="font-bold text-brand-accent hover:underline">
