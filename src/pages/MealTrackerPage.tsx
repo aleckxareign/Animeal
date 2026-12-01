@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import {
-  Plus,
   Sparkles,
   Heart,
   Utensils,
@@ -114,25 +113,13 @@ export default function MealTrackerPage() {
       <div className="mx-auto max-w-[1600px] space-y-10">
         {/* Top greeting & Pet Switcher */}
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <span className="text-sm font-bold uppercase tracking-wider text-brand-accent">
-                {greeting}, Ka-Animeal! 👋
-              </span>
-              <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-foreground tracking-tight">
-                Meal Tracker & Dashboard
-              </h1>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setIsFeedModalOpen(true)}
-                className="flex items-center gap-2 rounded-2xl bg-brand-sage px-6 py-3 text-base font-bold text-white shadow-md hover:bg-brand-sage/90 hover:shadow-lg transition-all transform hover:-translate-y-0.5 active:translate-y-0"
-              >
-                <Plus className="size-5" />
-                <span>Napakain ako</span>
-              </button>
-            </div>
+          <div>
+            <span className="text-sm font-bold uppercase tracking-wider text-brand-accent">
+              {greeting}, Ka-Animeal! 👋
+            </span>
+            <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-foreground tracking-tight">
+              Meal Tracker & Dashboard
+            </h1>
           </div>
 
           {/* Pet Switcher Bar */}
