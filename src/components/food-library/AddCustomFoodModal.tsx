@@ -6,6 +6,8 @@ import {
   Dog,
   Cat,
   Flame,
+  Pencil,
+  Save,
 } from 'lucide-react'
 import type { FoodItem, Species, FoodCategory, LifeStage } from '../../types'
 import { useToast } from '../../context/ToastContext'
@@ -14,31 +16,36 @@ interface AddCustomFoodModalProps {
   isOpen: boolean
   onClose: () => void
   onAddFood: (food: Omit<FoodItem, 'id' | 'verified' | 'isCustom'>) => void
+  editingFood?: FoodItem | null
+  onUpdateFood?: (id: string, updates: Partial<FoodItem>) => void
 }
 
 export default function AddCustomFoodModal({
   isOpen,
   onClose,
   onAddFood,
+  editingFood = null,
+  onUpdateFood,
 }: AddCustomFoodModalProps) {
   const { addToast } = useToast()
+  const isEditing = Boolean(editingFood)
 
-  const [name, setName] = useState('')
-  const [brand, setBrand] = useState('')
-  const [species, setSpecies] = useState<Species[]>(['dog'])
-  const [category, setCategory] = useState<FoodCategory>('dry')
-  const [lifeStages, setLifeStages] = useState<LifeStage[]>(['adult'])
+  const [name, setName] = useState(editingFood?.name ?? '')
+  const [brand, setBrand] = useState(editingFood?.brand ?? '')
+  const [species, setSpecies] = useState<Species[]>(editingFood?.species ?? ['dog'])
+  const [category, setCategory] = useState<FoodCategory>(editingFood?.category ?? 'dry')
+  const [lifeStages, setLifeStages] = useState<LifeStage[]>(editingFood?.lifeStageSuitability ?? ['adult'])
 
-  const [caloriesPer100g, setCaloriesPer100g] = useState<string>('350')
-  const [protein, setProtein] = useState<string>('24')
-  const [fat, setFat] = useState<string>('12')
-  const [fiber, setFiber] = useState<string>('4')
-  const [moisture, setMoisture] = useState<string>('10')
+  const [caloriesPer100g, setCaloriesPer100g] = useState<string>(String(editingFood?.caloriesPer100g ?? 350))
+  const [protein, setProtein] = useState<string>(String(editingFood?.protein ?? 24))
+  const [fat, setFat] = useState<string>(String(editingFood?.fat ?? 12))
+  const [fiber, setFiber] = useState<string>(String(editingFood?.fiber ?? 4))
+  const [moisture, setMoisture] = useState<string>(String(editingFood?.moisture ?? 10))
 
-  const [packageSize, setPackageSize] = useState<string>('1000')
-  const [price, setPrice] = useState<string>('250')
-  const [servingSize, setServingSize] = useState<string>('150')
-  const [servingUnit, setServingUnit] = useState<string>('g/day')
+  const [packageSize, setPackageSize] = useState<string>(String(editingFood?.packageSize ?? 1000))
+  const [price, setPrice] = useState<string>(String(editingFood?.price ?? 250))
+  const [servingSize, setServingSize] = useState<string>(String(editingFood?.servingSize ?? 150))
+  const [servingUnit, setServingUnit] = useState<string>(editingFood?.servingUnit ?? 'g/day')
 
   const [errors, setErrors] = useState<Record<string, string>>({})
 
@@ -114,7 +121,7 @@ export default function AddCustomFoodModal({
       return
     }
 
-    const newFood: Omit<FoodItem, 'id' | 'verified' | 'isCustom'> = {
+    const foodData: Omit<FoodItem, 'id' | 'verified' | 'isCustom'> = {
       name: name.trim(),
       brand: brand.trim(),
       species,
@@ -131,8 +138,16 @@ export default function AddCustomFoodModal({
       price: prc,
     }
 
-    onAddFood(newFood)
-    addToast(`"${newFood.name}" added to your custom food library!`, 'success')
+    if (isEditing && editingFood && onUpdateFood) {
+      onUpdateFood(editingFood.id, {
+        ...foodData,
+        pricePerCalorie: undefined,
+      })
+      addToast(`Updated "${foodData.name}"!`, 'success')
+    } else {
+      onAddFood(foodData)
+      addToast(`"${foodData.name}" added to your custom food library!`, 'success')
+    }
 
     // Reset form
     setName('')
@@ -154,15 +169,23 @@ export default function AddCustomFoodModal({
         {/* Header */}
         <div className="p-5 sm:p-6 pb-4 border-b border-border flex items-center justify-between gap-4 bg-background">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 flex items-center justify-center">
-              <Sparkles className="w-5 h-5" />
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+                isEditing
+                  ? 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-purple-100 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300'
+              }`}
+            >
+              {isEditing ? <Pencil className="w-5 h-5" /> : <Sparkles className="w-5 h-5" />}
             </div>
             <div>
               <h2 className="text-xl sm:text-2xl font-bold text-foreground">
-                Add Custom Food
+                {isEditing ? 'Edit Food Details' : 'Add Custom Food'}
               </h2>
               <p className="text-xs sm:text-sm text-muted-foreground">
-                Add homemade recipes, vet formulas, or unlisted pet foods
+                {isEditing
+                  ? 'Update the product name, nutrition facts, or package pricing'
+                  : 'Add homemade recipes, vet formulas, or unlisted pet foods'}
               </p>
             </div>
           </div>
@@ -492,8 +515,17 @@ export default function AddCustomFoodModal({
               type="submit"
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-brand-sage hover:bg-emerald-700 text-white shadow-sm transition-colors active:scale-95"
             >
-              <Plus className="w-4 h-4" />
-              Save Custom Food
+              {isEditing ? (
+                <>
+                  <Save className="w-4 h-4" />
+                  Save Changes
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4" />
+                  Save Custom Food
+                </>
+              )}
             </button>
           </div>
         </form>

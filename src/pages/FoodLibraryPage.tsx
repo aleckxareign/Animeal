@@ -6,6 +6,8 @@ import {
   RotateCcw,
   ShieldCheck,
   TrendingDown,
+  Pencil,
+  Check,
 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import { useToast } from '../context/ToastContext'
@@ -30,7 +32,14 @@ const initialFilters: FilterState = {
 }
 
 export default function FoodLibraryPage() {
-  const { getAllFoods, addCustomFood } = useApp()
+  const {
+    getAllFoods,
+    addCustomFood,
+    updateCustomFood,
+    removeCustomFood,
+    hiddenFoodIds,
+    restoreHiddenFoods,
+  } = useApp()
   const { addToast } = useToast()
 
   const allFoods = getAllFoods()
@@ -38,10 +47,12 @@ export default function FoodLibraryPage() {
   // Filters State
   const [filters, setFilters] = useState<FilterState>(initialFilters)
 
-  // Modals & Drawers State
+  // Modals & Edit Mode State
   const [selectedFoodForDetails, setSelectedFoodForDetails] = useState<FoodItem | null>(null)
   const [selectedFoodForLog, setSelectedFoodForLog] = useState<FoodItem | null>(null)
   const [isAddFoodOpen, setIsAddFoodOpen] = useState(false)
+  const [isEditMode, setIsEditMode] = useState(false)
+  const [editingFood, setEditingFood] = useState<FoodItem | null>(null)
   const [isCompareModalOpen, setIsCompareModalOpen] = useState(false)
   const [comparedFoodIds, setComparedFoodIds] = useState<string[]>([])
 
@@ -74,6 +85,23 @@ export default function FoodLibraryPage() {
   const handleClearCompare = () => {
     setComparedFoodIds([])
     addToast('Comparison cleared', 'info')
+  }
+
+  const handleEditFood = (food: FoodItem) => {
+    setEditingFood(food)
+    setIsAddFoodOpen(true)
+  }
+
+  const handleDeleteFood = (food: FoodItem) => {
+    removeCustomFood(food.id)
+    setComparedFoodIds((prev) => prev.filter((id) => id !== food.id))
+    if (selectedFoodForDetails?.id === food.id) {
+      setSelectedFoodForDetails(null)
+    }
+    if (selectedFoodForLog?.id === food.id) {
+      setSelectedFoodForLog(null)
+    }
+    addToast(`Removed "${food.name}" from Food Library`, 'info')
   }
 
   // Filter & Sort Logic
@@ -162,14 +190,39 @@ export default function FoodLibraryPage() {
           </div>
 
           {/* Action buttons */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => setIsAddFoodOpen(true)}
+              onClick={() => setIsEditMode((prev) => !prev)}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm border transition-all active:scale-95 ${
+                isEditMode
+                  ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-400/40 shadow-xs'
+                  : 'bg-card hover:bg-muted text-foreground border-border shadow-xs'
+              }`}
+            >
+              {isEditMode ? (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>Done Editing</span>
+                </>
+              ) : (
+                <>
+                  <Pencil className="w-4 h-4" />
+                  <span>Edit Food Cards</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEditingFood(null)
+                setIsAddFoodOpen(true)
+              }}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-sage hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm shadow-sm transition-all active:scale-95"
             >
               <Plus className="w-4 h-4" />
-              <span>+ Add Custom Food</span>
+              <span>Add Custom Food</span>
             </button>
           </div>
         </div>
@@ -205,6 +258,31 @@ export default function FoodLibraryPage() {
           filteredCount={filteredAndSortedFoods.length}
         />
 
+        {/* Edit Mode Helper Strip */}
+        {isEditMode && (
+          <div className="mb-5 px-4 py-3 rounded-2xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-400/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-medium">
+              <Pencil className="w-3.5 h-3.5 text-brand-sage shrink-0" />
+              <span>
+                Edit mode active: click <strong>Edit Details</strong> on any food card to update its name and nutrition info, or click the trash icon to remove it.
+              </span>
+            </div>
+            {(hiddenFoodIds?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  restoreHiddenFoods()
+                  addToast('Restored removed directory foods', 'success')
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card border border-border text-foreground hover:bg-muted font-semibold shrink-0 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Restore {hiddenFoodIds?.length} removed
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Food Grid / Empty State */}
         {filteredAndSortedFoods.length === 0 ? (
           <div className="bg-card rounded-3xl border border-border/80 p-8 sm:p-14 text-center max-w-lg mx-auto shadow-sm my-8">
@@ -226,11 +304,14 @@ export default function FoodLibraryPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setIsAddFoodOpen(true)}
+                onClick={() => {
+                  setEditingFood(null)
+                  setIsAddFoodOpen(true)
+                }}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-border hover:bg-muted text-foreground text-xs sm:text-sm font-semibold transition-colors"
               >
                 <Plus className="w-4 h-4 text-muted-foreground" />
-                Add as Custom Food
+                Add Custom Food
               </button>
             </div>
           </div>
@@ -244,6 +325,9 @@ export default function FoodLibraryPage() {
                 onToggleCompare={handleToggleCompare}
                 onViewDetails={setSelectedFoodForDetails}
                 onLogMeal={setSelectedFoodForLog}
+                isEditMode={isEditMode}
+                onEditFood={handleEditFood}
+                onDeleteFood={handleDeleteFood}
               />
             ))}
           </div>
@@ -281,11 +365,17 @@ export default function FoodLibraryPage() {
           onLogMeal={setSelectedFoodForLog}
         />
 
-        {/* Add Custom Food Modal */}
+        {/* Add / Edit Food Modal */}
         <AddCustomFoodModal
+          key={editingFood?.id ?? 'new'}
           isOpen={isAddFoodOpen}
-          onClose={() => setIsAddFoodOpen(false)}
+          editingFood={editingFood}
+          onClose={() => {
+            setIsAddFoodOpen(false)
+            setEditingFood(null)
+          }}
           onAddFood={addCustomFood}
+          onUpdateFood={updateCustomFood}
         />
 
         {/* Quick Log Meal Modal */}

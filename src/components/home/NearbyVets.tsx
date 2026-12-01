@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react'
 import {
   MapPin,
   Phone,
@@ -29,105 +29,88 @@ import {
   fetchLiveNearbyVetsFromApi,
   autocompleteLocation,
   type UserCoords,
-  type MapBounds,
   type LocationSuggestion,
 } from '../../services/vet-proximity'
+import type { VetMapVet } from './VetMap'
+
+const VetMap = lazy(() => import('./VetMap'))
 
 const INITIAL_COUNT = 3
-
-/**
- * Calculates adaptive bounding box for map canvas from active clinics and user coordinates.
- */
-function computeMapBounds(
-  vets: Vet[],
-  userCoords?: { latitude: number; longitude: number }
-): MapBounds {
-  const lats: number[] = []
-  const lons: number[] = []
-
-  vets.forEach((v) => {
-    if (typeof v.latitude === 'number' && typeof v.longitude === 'number') {
-      lats.push(v.latitude)
-      lons.push(v.longitude)
-    }
-  })
-
-  if (userCoords) {
-    lats.push(userCoords.latitude)
-    lons.push(userCoords.longitude)
-  }
-
-  if (lats.length === 0) {
-    return { minLat: 14.40, maxLat: 14.72, minLon: 120.95, maxLon: 121.15 }
-  }
-
-  const minLat = Math.min(...lats)
-  const maxLat = Math.max(...lats)
-  const minLon = Math.min(...lons)
-  const maxLon = Math.max(...lons)
-
-  const latPad = (maxLat - minLat) * 0.12 || 0.03
-  const lonPad = (maxLon - minLon) * 0.12 || 0.03
-
-  return {
-    minLat: minLat - latPad,
-    maxLat: maxLat + latPad,
-    minLon: minLon - lonPad,
-    maxLon: maxLon + lonPad,
-  }
-}
-
-/**
- * Projects real GPS latitude and longitude onto the interactive stylized map canvas.
- */
-function getMapCoordinates(
-  lat?: number,
-  lon?: number,
-  bounds?: MapBounds
-): { left: string; top: string } {
-  if (typeof lat !== 'number' || typeof lon !== 'number') {
-    return { left: '50%', top: '50%' }
-  }
-  const minLat = bounds?.minLat ?? 14.40
-  const maxLat = bounds?.maxLat ?? 14.72
-  const minLon = bounds?.minLon ?? 120.95
-  const maxLon = bounds?.maxLon ?? 121.15
-
-  const spanLat = maxLat - minLat || 0.05
-  const spanLon = maxLon - minLon || 0.05
-
-  const clampedLat = Math.max(minLat, Math.min(maxLat, lat))
-  const clampedLon = Math.max(minLon, Math.min(maxLon, lon))
-
-  const x = ((clampedLon - minLon) / spanLon) * 78 + 11 // 11% to 89% width
-  const y = 100 - (((clampedLat - minLat) / spanLat) * 68 + 16) // inverted Y
-
-  return { left: `${x.toFixed(1)}%`, top: `${y.toFixed(1)}%` }
-}
-
 const LOCATION_STORAGE_KEY = 'animeal_user_location'
 
-/** Save user location to localStorage for persistence across sessions */
-function saveLocationToStorage(coords: UserCoords) {
-  try {
-    localStorage.setItem(LOCATION_STORAGE_KEY, JSON.stringify({
-      latitude: coords.latitude,
-      longitude: coords.longitude,
-      city: coords.city,
-      displayName: coords.displayName,
-      source: coords.source,
-      savedAt: Date.now(),
-    }))
-  } catch { /* storage full or private mode */ }
+const FALLBACK_COORDS_BY_NAME = new Map<string, { latitude: number; longitude: number }>(
+  fallbackVets
+    .filter((v) => typeof v.latitude === 'number' && typeof v.longitude === 'number')
+    .map((v) => [
+      v.name.trim().toLowerCase(),
+      { latitude: v.latitude as number, longitude: v.longitude as number },
+    ])
+)
+
+/**
+ * Hydrates missing GPS coordinates from known fallback clinics and deduplicates by name + city.
+ */
+function normalizeAndDeduplicateVets(list: Vet[]): Vet[] {
+  const byKey = new Map<string, Vet>()
+
+  for (const item of list) {
+    const cleanName = (item.name || '').trim()
+    const cleanCity = (item.city || '').trim()
+    const key = `${cleanName.toLowerCase()}|${cleanCity.toLowerCase()}`
+
+    const hasValidCoords =
+      typeof item.latitude === 'number' &&
+      Number.isFinite(item.latitude) &&
+      typeof item.longitude === 'number' &&
+      Number.isFinite(item.longitude)
+
+    const fallbackCoords = FALLBACK_COORDS_BY_NAME.get(cleanName.toLowerCase())
+    const hydrated: Vet = hasValidCoords
+      ? item
+      : fallbackCoords
+        ? { ...item, latitude: fallbackCoords.latitude, longitude: fallbackCoords.longitude }
+        : item
+
+    const existing = byKey.get(key)
+    if (!existing) {
+      byKey.set(key, hydrated)
+    } else {
+      const existingHasCoords =
+        typeof existing.latitude === 'number' && typeof existing.longitude === 'number'
+      const hydratedHasCoords =
+        typeof hydrated.latitude === 'number' && typeof hydrated.longitude === 'number'
+      if (!existingHasCoords && hydratedHasCoords) {
+        byKey.set(key, hydrated)
+      }
+    }
+  }
+
+  return Array.from(byKey.values())
 }
 
-/** Load persisted user location from localStorage (expires after 24h) */
+function saveLocationToStorage(coords: UserCoords) {
+  try {
+    localStorage.setItem(
+      LOCATION_STORAGE_KEY,
+      JSON.stringify({
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        city: coords.city,
+        displayName: coords.displayName,
+        source: coords.source,
+        savedAt: Date.now(),
+      })
+    )
+  } catch {
+    /* storage full or private mode */
+  }
+}
+
 function loadLocationFromStorage(): UserCoords | null {
   try {
     const raw = localStorage.getItem(LOCATION_STORAGE_KEY)
     if (!raw) return null
     const data = JSON.parse(raw)
-    // Expire after 24 hours
     if (Date.now() - (data.savedAt || 0) > 24 * 60 * 60 * 1000) {
       localStorage.removeItem(LOCATION_STORAGE_KEY)
       return null
@@ -139,7 +122,9 @@ function loadLocationFromStorage(): UserCoords | null {
 }
 
 export default function NearbyVets() {
-  const [allVets, setAllVets] = useState<Vet[]>(fallbackVets)
+  const [initialSavedLocation] = useState<UserCoords | null>(() => loadLocationFromStorage())
+
+  const [allVets, setAllVets] = useState<Vet[]>(() => normalizeAndDeduplicateVets(fallbackVets))
   const [searchQuery, setSearchQuery] = useState('')
   const [showSuggestions, setShowSuggestions] = useState(false)
   const [locationSuggestions, setLocationSuggestions] = useState<LocationSuggestion[]>([])
@@ -147,18 +132,34 @@ export default function NearbyVets() {
   const [isSearchingLocation, setIsSearchingLocation] = useState(false)
   const [filterEmergency, setFilterEmergency] = useState(false)
   const [filterOpenNow, setFilterOpenNow] = useState(false)
-  const [selectedVet, setSelectedVet] = useState<Vet | null>(null)
-  const [userLocation, setUserLocation] = useState<UserCoords | undefined>()
+  const [selectedVet, setSelectedVet] = useState<Vet | null>(() => fallbackVets[0] ?? null)
+  const [userLocation, setUserLocation] = useState<UserCoords | undefined>(
+    () => initialSavedLocation ?? undefined
+  )
   const [isLocating, setIsLocating] = useState(false)
-  const [locationStatus, setLocationStatus] = useState<'idle' | 'success' | 'denied' | 'unsupported'>('idle')
-  const [locationSubtitle, setLocationSubtitle] = useState('Tap to sort clinics by your location')
-  const [currentRegionName, setCurrentRegionName] = useState('Metro Manila & Rizal area directory')
+  const [locationStatus, setLocationStatus] = useState<
+    'idle' | 'success' | 'denied' | 'unsupported'
+  >(() => (initialSavedLocation ? 'success' : 'idle'))
+  const [locationSubtitle, setLocationSubtitle] = useState(() =>
+    initialSavedLocation
+      ? initialSavedLocation.source === 'gps'
+        ? `Clinics near ${initialSavedLocation.displayName || initialSavedLocation.city || 'Your Location'}`
+        : `Clinics in ${initialSavedLocation.city || 'your area'}`
+      : 'Tap to sort clinics by your location'
+  )
+  const [currentRegionName, setCurrentRegionName] = useState(() =>
+    initialSavedLocation
+      ? `Clinics near ${initialSavedLocation.displayName || initialSavedLocation.city || 'Your Location'}`
+      : 'Metro Manila & Rizal area directory'
+  )
   const [mobileTab, setMobileTab] = useState<'list' | 'map'>('list')
   const [expanded, setExpanded] = useState(false)
   const [expandedClinicId, setExpandedClinicId] = useState<number | string | null>(null)
+
   const searchContainerRef = useRef<HTMLDivElement>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const hasAutoRequestedLocation = useRef(false)
+
   // Close search suggestions on click outside
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -173,54 +174,45 @@ export default function NearbyVets() {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  // 1. Initial Load: Load initial directory from Supabase if available or use fallback
+  // 1. Initial Load: Fetch cloud vets from Supabase (if configured) and normalize/deduplicate
   useEffect(() => {
-    if (isSupabaseConfigured) {
-      supabaseDb
-        .getVets()
-        .then((cloudVets) => {
-          if (cloudVets && cloudVets.length > 0) {
-            setAllVets(cloudVets)
-            setSelectedVet(cloudVets[0] ?? null)
-          } else {
-            setSelectedVet(fallbackVets[0] ?? null)
-          }
-        })
-        .catch(() => {
-          setSelectedVet(fallbackVets[0] ?? null)
-        })
-    } else {
-      setSelectedVet(fallbackVets[0] ?? null)
+    if (!isSupabaseConfigured) return
+    let active = true
+    supabaseDb
+      .getVets()
+      .then((cloudVets) => {
+        if (!active || !cloudVets || cloudVets.length === 0) return
+        const cleaned = normalizeAndDeduplicateVets(cloudVets)
+        setAllVets(cleaned)
+        setSelectedVet((prev) => prev ?? cleaned[0] ?? null)
+      })
+      .catch(() => {
+        // Keep normalized fallback clinics visible
+      })
+    return () => {
+      active = false
     }
   }, [])
 
-  // Helper: After getting coordinates, fetch live vets and merge with fallback
+  // Helper: After getting coordinates, fetch live OSM vets and merge with fallback
   const fetchAndMergeVets = useCallback(async (lat: number, lon: number) => {
     try {
-      // Start with 50 km radius
       let liveVets = await fetchLiveNearbyVetsFromApi(lat, lon, 50)
-      // If fewer than 5 results, expand to 100 km
       if (liveVets.length < 5) {
         const widerVets = await fetchLiveNearbyVetsFromApi(lat, lon, 100)
         if (widerVets.length > liveVets.length) {
           liveVets = widerVets
         }
       }
-      // Merge: live results take priority, then add fallback clinics not already found
-      const liveIds = new Set(liveVets.map((v) => v.name.toLowerCase()))
-      const uniqueFallbacks = fallbackVets.filter(
-        (fb) => !liveIds.has(fb.name.toLowerCase())
-      )
-      const merged = [...liveVets, ...uniqueFallbacks]
+      const merged = normalizeAndDeduplicateVets([...liveVets, ...fallbackVets])
       setAllVets(merged)
       setSelectedVet(merged[0] ?? null)
     } catch (apiErr) {
       console.warn('Could not fetch live OSM clinics:', apiErr)
-      // Keep fallback data visible
     }
   }, [])
 
-  // 2. One-Tap Live GPS Location Detection (Asks User for Permission)
+  // 2. One-Tap Live GPS Location Detection
   const handleRequestLocation = useCallback(() => {
     if (!navigator.geolocation) {
       setLocationStatus('unsupported')
@@ -230,7 +222,6 @@ export default function NearbyVets() {
     setIsLocating(true)
     setLocationStatus('idle')
 
-    // Triggers the browser's native location permission prompt
     navigator.geolocation.getCurrentPosition(
       async ({ coords }) => {
         const userCoords: UserCoords = {
@@ -243,13 +234,11 @@ export default function NearbyVets() {
         setIsLocating(false)
         setLocationStatus('success')
 
-        // Reverse-geocode coordinates to identify the user's actual city and barangay
         const geoInfo = await reverseGeocodeCoords(coords.latitude, coords.longitude)
         const areaLabel = geoInfo?.district
           ? `${geoInfo.district}, ${geoInfo.city}`
           : geoInfo?.city || 'Your Location'
 
-        // Update the userCoords with resolved city info
         const enrichedCoords: UserCoords = {
           ...userCoords,
           city: geoInfo?.city,
@@ -261,7 +250,6 @@ export default function NearbyVets() {
         setLocationSubtitle(`Clinics near ${areaLabel}`)
         setCurrentRegionName(`Clinics near ${areaLabel}`)
 
-        // Fetch real live veterinary clinics and animal hospitals near the user's coordinates
         await fetchAndMergeVets(coords.latitude, coords.longitude)
       },
       (err) => {
@@ -273,49 +261,39 @@ export default function NearbyVets() {
       {
         enableHighAccuracy: true,
         timeout: 12000,
-        maximumAge: 0, // Force fresh live reading
+        maximumAge: 0,
       }
     )
   }, [fetchAndMergeVets])
 
-  // 2b. Auto-request location on first visit; restore from localStorage if saved
+  // 2b. Fetch live clinics for cached location and softly prompt GPS once on mount
   useEffect(() => {
     if (hasAutoRequestedLocation.current) return
     hasAutoRequestedLocation.current = true
 
-    // Try to restore from localStorage first
-    const saved = loadLocationFromStorage()
-    if (saved) {
-      setUserLocation(saved)
-      setLocationStatus('success')
-      setLocationSubtitle(
-        saved.source === 'gps'
-          ? `Clinics near ${saved.displayName || saved.city || 'Your Location'}`
-          : `Clinics in ${saved.city || 'your area'}`
-      )
-      setCurrentRegionName(
-        `Clinics near ${saved.displayName || saved.city || 'Your Location'}`
-      )
-      // Fetch clinics based on saved location
-      fetchAndMergeVets(saved.latitude, saved.longitude)
-    }
+    const savedTimer = initialSavedLocation
+      ? setTimeout(() => {
+          void fetchAndMergeVets(initialSavedLocation.latitude, initialSavedLocation.longitude)
+        }, 0)
+      : undefined
 
-    // Auto-request fresh GPS (will update saved location)
-    if (navigator.geolocation) {
-      // Small delay to let the UI render first
-      const timer = setTimeout(() => {
-        handleRequestLocation()
-      }, 1500)
-      return () => clearTimeout(timer)
-    }
-  }, [handleRequestLocation, fetchAndMergeVets])
+    const gpsTimer = navigator.geolocation
+      ? setTimeout(() => {
+          handleRequestLocation()
+        }, 1500)
+      : undefined
 
-  // 3. Debounced autocomplete: query Nominatim as user types
+    return () => {
+      if (savedTimer) clearTimeout(savedTimer)
+      if (gpsTimer) clearTimeout(gpsTimer)
+    }
+  }, [initialSavedLocation, handleRequestLocation, fetchAndMergeVets])
+
+  // 3. Debounced location search autocomplete
   const handleSearchInputChange = (value: string) => {
     setSearchQuery(value)
     setShowSuggestions(true)
 
-    // Cancel any pending debounce
     if (debounceRef.current) clearTimeout(debounceRef.current)
 
     const trimmed = value.trim()
@@ -333,7 +311,6 @@ export default function NearbyVets() {
     }, 300)
   }
 
-  // 3b. Search Location Feature: Geocodes location query & fetches live clinics in that area
   const handleLocationSearch = async (e?: React.FormEvent, customQuery?: string) => {
     if (e) e.preventDefault()
     const query = (customQuery ?? searchQuery).trim()
@@ -344,7 +321,6 @@ export default function NearbyVets() {
     try {
       const geo = await geocodeLocationName(query)
       if (geo) {
-        // Update reference location for distance calculations
         const refLocation: UserCoords = {
           latitude: geo.lat,
           longitude: geo.lon,
@@ -353,7 +329,6 @@ export default function NearbyVets() {
           source: 'search',
         }
 
-        // If user hasn't enabled GPS, use searched location center as reference
         if (!userLocation || userLocation.source === 'search') {
           setUserLocation(refLocation)
           setLocationSubtitle(`Clinics in ${geo.city}`)
@@ -362,8 +337,6 @@ export default function NearbyVets() {
         }
 
         setCurrentRegionName(`Clinics in ${geo.city}`)
-
-        // Fetch real veterinary clinics and animal hospitals
         await fetchAndMergeVets(geo.lat, geo.lon)
       }
     } catch (err) {
@@ -373,13 +346,11 @@ export default function NearbyVets() {
     }
   }
 
-  // Handle selecting a suggested location from the autocomplete dropdown
   const handleSelectLocation = (suggestion: LocationSuggestion) => {
     setSearchQuery(suggestion.shortName)
     setShowSuggestions(false)
     setLocationSuggestions([])
 
-    // Directly use the suggestion's coordinates - no need to re-geocode
     const refLocation: UserCoords = {
       latitude: suggestion.lat,
       longitude: suggestion.lon,
@@ -402,7 +373,6 @@ export default function NearbyVets() {
     })
   }
 
-  // Handle selecting a suggested clinic
   const handleSelectClinic = (clinic: Vet) => {
     setSearchQuery(clinic.name)
     setShowSuggestions(false)
@@ -411,7 +381,6 @@ export default function NearbyVets() {
     setExpandedClinicId(clinic.id)
   }
 
-  // 4. Reset all filters and search query
   const handleResetFilters = () => {
     setSearchQuery('')
     setShowSuggestions(false)
@@ -419,10 +388,11 @@ export default function NearbyVets() {
     setFilterEmergency(false)
     setFilterOpenNow(false)
     setExpanded(false)
-    setCurrentRegionName(userLocation ? 'Sorted by your live GPS coordinates' : 'Metro Manila & Rizal area directory')
+    setCurrentRegionName(
+      userLocation ? 'Sorted by your live GPS coordinates' : 'Metro Manila & Rizal area directory'
+    )
   }
 
-  // Computed matching clinics from local data for autocomplete
   const trimmedQuery = searchQuery.trim().toLowerCase()
 
   const matchingClinics = useMemo(() => {
@@ -437,8 +407,8 @@ export default function NearbyVets() {
       .slice(0, 4)
   }, [trimmedQuery, allVets])
 
-  // Dynamic distance calculation via Haversine formula relative to user location (or searched center)
-  const vetsWithLiveDistance = useMemo(() => {
+  // Dynamic distance calculation via Haversine formula
+  const vetsWithLiveDistance = useMemo<VetMapVet[]>(() => {
     return allVets.map((vet) => {
       let computedKm = 999
       let formattedDistance = vet.distance
@@ -461,8 +431,7 @@ export default function NearbyVets() {
     })
   }, [allVets, userLocation])
 
-  // Filter by 24/7 emergency and open status (search query no longer filters the list inline —
-  // it triggers a geocode + live fetch instead)
+  // Filter by 24/7 emergency and open status
   const filteredVets = useMemo(() => {
     return vetsWithLiveDistance.filter((vet) => {
       if (filterEmergency && !vet.emergency) return false
@@ -471,50 +440,51 @@ export default function NearbyVets() {
     })
   }, [vetsWithLiveDistance, filterEmergency, filterOpenNow])
 
-  // Sort closest clinics first
   const sortedVets = useMemo(() => {
-    return [...filteredVets].sort((a, b) => a.computedKm - b.computedKm)
+    return [...filteredVets].sort((a, b) => (a.computedKm ?? 999) - (b.computedKm ?? 999))
   }, [filteredVets])
 
   const visibleVets = expanded ? sortedVets : sortedVets.slice(0, INITIAL_COUNT)
   const activeVet = sortedVets.find((vet) => vet.id === selectedVet?.id) ?? sortedVets[0] ?? null
   const nearestVet = sortedVets[0] ?? null
 
-  // Compute adaptive map boundaries
-  const mapBounds = useMemo(() => {
-    return computeMapBounds(sortedVets.slice(0, 10), userLocation)
-  }, [sortedVets, userLocation])
-
-  const selectVet = (vet: Vet) => {
+  const selectVet = useCallback((vet: VetMapVet) => {
     setSelectedVet(vet)
     setExpandedClinicId((prev) => (prev === vet.id ? null : vet.id))
     if (window.innerWidth < 1024) setMobileTab('map')
-  }
+  }, [])
+
+  const handleSelectVetFromMap = useCallback((vet: VetMapVet) => {
+    setSelectedVet(vet)
+    setExpandedClinicId(vet.id)
+  }, [])
 
   return (
-    <section id="nearby-vets" className="reveal-on-scroll bg-background/60 dark:bg-[#0d1717] py-16 sm:py-20 lg:py-24 border-b border-border/60 transition-colors duration-300">
+    <section
+      id="nearby-vets"
+      className="reveal-on-scroll bg-background/60 dark:bg-[#0d1717] py-16 sm:py-20 lg:py-24 border-b border-border/60 transition-colors duration-300"
+    >
       <div className="@container mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="grid items-start gap-8 @3xl:grid-cols-12 @3xl:gap-10">
-          
           {/* ── Left Column: Search & Location Controls ── */}
           <div className="@3xl:col-span-4 space-y-4">
             <h2 className="font-display text-3xl font-extrabold tracking-tight text-foreground dark:text-white sm:text-4xl lg:text-[2.5rem] lg:leading-[1.12]">
               Help Is Always Within Reach.
             </h2>
-            
+
             <p className="text-sm leading-relaxed text-foreground/80 dark:text-slate-300 sm:text-base">
               Find nearby veterinary clinics and animal hospitals, check available contact
               information, and get directions when your pet needs professional care.
             </p>
 
-            {/* ── User Location & Proximity Status Card ── */}
+            {/* User Location & Proximity Status Card */}
             <div className="rounded-2xl border border-brand-sage/20 dark:border-border bg-card dark:bg-[#132525] p-4 shadow-xs transition-all space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
                   <div
                     className={`flex size-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
                       userLocation
-                        ? 'bg-emerald-100 dark:bg-emerald-500/15 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 dark:text-emerald-300 ring-2 ring-emerald-500/20'
+                        ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 ring-2 ring-emerald-500/20'
                         : 'bg-brand-sage/10 dark:bg-card text-brand-accent dark:text-emerald-400'
                     }`}
                   >
@@ -530,11 +500,11 @@ export default function NearbyVets() {
                         {userLocation?.source === 'gps'
                           ? 'Live GPS Location'
                           : userLocation?.source === 'search'
-                          ? 'Searched Location'
-                          : 'Proximity'}
+                            ? 'Searched Location'
+                            : 'Proximity'}
                       </span>
                       {userLocation?.source === 'gps' && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-500/15 dark:bg-emerald-950/60 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-400/30 dark:border-emerald-800">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
                           <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
                           Active
                         </span>
@@ -551,17 +521,20 @@ export default function NearbyVets() {
                   </div>
                 </div>
 
-                {/* Location Action Button */}
                 <button
                   type="button"
                   onClick={handleRequestLocation}
                   disabled={isLocating}
                   className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-all transform active:scale-95 cursor-pointer shadow-xs ${
                     userLocation?.source === 'gps'
-                      ? 'bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-400/30 dark:border-emerald-800'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800'
                       : 'bg-brand-dark hover:bg-brand-sage text-white'
                   }`}
-                  title={userLocation?.source === 'gps' ? 'Refresh live GPS location' : 'Use your current location'}
+                  title={
+                    userLocation?.source === 'gps'
+                      ? 'Refresh live GPS location'
+                      : 'Use your current location'
+                  }
                 >
                   {isLocating ? (
                     <>
@@ -582,23 +555,21 @@ export default function NearbyVets() {
                 </button>
               </div>
 
-              {/* Permission Denied Alert */}
               {locationStatus === 'denied' && (
-                <div className="rounded-xl bg-amber-50 dark:bg-amber-500/15 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-400/30 dark:border-amber-800/60 p-2.5 text-[11px] text-amber-900 dark:text-amber-300 dark:text-amber-200">
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 p-2.5 text-[11px] text-amber-900 dark:text-amber-200">
                   <p className="font-bold flex items-center gap-1">
                     <AlertCircle className="size-3.5 text-amber-600 dark:text-amber-300 shrink-0" />
                     Location access blocked
                   </p>
-                  <p className="mt-0.5 text-amber-800/90 dark:text-amber-300 dark:text-amber-300">
-                    Enable location access in your browser or type any Philippine city/neighborhood in the search bar below.
+                  <p className="mt-0.5 text-amber-800/90 dark:text-amber-300">
+                    Enable location access in your browser or type any Philippine city or neighborhood below.
                   </p>
                 </div>
               )}
 
-              {/* Nearest Clinic Highlight Badge */}
               {userLocation && nearestVet && (
-                <div className="flex items-center gap-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-500/15 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-400/30 dark:border-emerald-800/60 px-3 py-1.5 text-xs font-semibold text-emerald-900 dark:text-emerald-300 dark:text-emerald-200">
-                  <Sparkles className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-300 dark:text-emerald-400" />
+                <div className="flex items-center gap-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 px-3 py-1.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                  <Sparkles className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span className="truncate">
                     Closest: <strong>{nearestVet.name}</strong> ({nearestVet.formattedDistance})
                   </span>
@@ -606,7 +577,7 @@ export default function NearbyVets() {
               )}
             </div>
 
-            {/* ── Search Input with Live Autocomplete ── */}
+            {/* Search Input with Live Autocomplete */}
             <div className="relative" ref={searchContainerRef}>
               <form onSubmit={handleLocationSearch} className="relative">
                 <span className="sr-only">Search city, neighborhood, or clinic</span>
@@ -619,7 +590,7 @@ export default function NearbyVets() {
                   onChange={(e) => handleSearchInputChange(e.target.value)}
                   className="min-h-11 w-full rounded-xl border border-foreground/15 dark:border-border bg-card dark:bg-[#132525] py-2.5 pl-10 pr-24 text-sm text-foreground dark:text-white placeholder:text-foreground/40 dark:placeholder:text-muted-foreground focus:border-brand-sage focus:outline-none focus:ring-2 focus:ring-brand-sage/20 transition-all shadow-xs"
                 />
-                
+
                 <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
                   {searchQuery && (
                     <button
@@ -646,11 +617,8 @@ export default function NearbyVets() {
                 </div>
               </form>
 
-              {/* Live Suggestions Popup Dropdown */}
               {showSuggestions && searchQuery.trim().length >= 2 && (
                 <div className="absolute left-0 right-0 top-full mt-1.5 z-50 rounded-2xl border border-brand-sage/20 dark:border-border bg-card dark:bg-[#132525] shadow-xl overflow-hidden py-1.5 max-h-80 overflow-y-auto">
-                  
-                  {/* Loading indicator */}
                   {isFetchingSuggestions && (
                     <div className="flex items-center gap-2 px-4 py-2.5 text-xs text-foreground/50 dark:text-muted-foreground">
                       <Loader2 className="size-3.5 animate-spin" />
@@ -658,11 +626,10 @@ export default function NearbyVets() {
                     </div>
                   )}
 
-                  {/* Live Location Suggestions from Nominatim */}
                   {locationSuggestions.length > 0 && (
                     <div className="p-1">
                       <p className="px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-foreground/45 dark:text-muted-foreground">
-                        Locations & Areas
+                        Locations &amp; Areas
                       </p>
                       {locationSuggestions.map((suggestion, idx) => (
                         <button
@@ -671,7 +638,7 @@ export default function NearbyVets() {
                           onClick={() => handleSelectLocation(suggestion)}
                           className="w-full flex items-center gap-2.5 px-3 py-2 text-left rounded-xl hover:bg-brand-sage/10 dark:hover:bg-slate-800/80 transition-colors cursor-pointer group"
                         >
-                          <div className="flex size-7 items-center justify-center rounded-lg bg-emerald-100 dark:bg-emerald-500/15 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 dark:text-emerald-400 shrink-0 group-hover:bg-emerald-200 dark:group-hover:bg-emerald-900/80 transition-colors">
+                          <div className="flex size-7 items-center justify-center rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 shrink-0 group-hover:bg-emerald-200 dark:group-hover:bg-emerald-900/80 transition-colors">
                             <MapPin className="size-3.5" />
                           </div>
                           <div className="min-w-0 flex-1">
@@ -690,9 +657,14 @@ export default function NearbyVets() {
                     </div>
                   )}
 
-                  {/* Matching Clinics from local data */}
                   {matchingClinics.length > 0 && (
-                    <div className={`p-1 ${locationSuggestions.length > 0 ? 'border-t border-foreground/5 dark:border-border' : ''}`}>
+                    <div
+                      className={`p-1 ${
+                        locationSuggestions.length > 0
+                          ? 'border-t border-foreground/5 dark:border-border'
+                          : ''
+                      }`}
+                    >
                       <p className="px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-foreground/45 dark:text-muted-foreground">
                         Veterinary Clinics
                       </p>
@@ -704,7 +676,7 @@ export default function NearbyVets() {
                           className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left rounded-xl hover:bg-brand-sage/10 dark:hover:bg-slate-800/80 transition-colors text-xs cursor-pointer"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="flex size-7 items-center justify-center rounded-lg bg-blue-100 dark:bg-blue-500/15 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 dark:text-blue-400 shrink-0">
+                            <div className="flex size-7 items-center justify-center rounded-lg bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 shrink-0">
                               <Building2 className="size-3.5" />
                             </div>
                             <div className="min-w-0">
@@ -717,7 +689,7 @@ export default function NearbyVets() {
                             </div>
                           </div>
                           {clinic.distance && (
-                            <span className="shrink-0 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/15 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-400/30 dark:border-emerald-800">
+                            <span className="shrink-0 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
                               {clinic.distance}
                             </span>
                           )}
@@ -726,20 +698,24 @@ export default function NearbyVets() {
                     </div>
                   )}
 
-                  {/* Empty state */}
-                  {!isFetchingSuggestions && locationSuggestions.length === 0 && matchingClinics.length === 0 && (
-                    <div className="px-4 py-3 text-center text-xs text-foreground/60 dark:text-muted-foreground">
-                      Press <kbd className="font-bold text-foreground dark:text-white bg-muted dark:bg-card px-1.5 py-0.5 rounded">Enter</kbd> or tap Search to look up "{searchQuery}"
-                    </div>
-                  )}
+                  {!isFetchingSuggestions &&
+                    locationSuggestions.length === 0 &&
+                    matchingClinics.length === 0 && (
+                      <div className="px-4 py-3 text-center text-xs text-foreground/60 dark:text-muted-foreground">
+                        Press{' '}
+                        <kbd className="font-bold text-foreground dark:text-white bg-muted dark:bg-card px-1.5 py-0.5 rounded">
+                          Enter
+                        </kbd>{' '}
+                        or tap Search to look up &ldquo;{searchQuery}&rdquo;
+                      </div>
+                    )}
                 </div>
               )}
             </div>
 
-            {/* ── Filter Controls Row ── */}
+            {/* Filter Controls Row */}
             <div className="space-y-2 pt-1">
               <div className="flex flex-wrap items-center gap-2">
-                {/* All Clinics Pill */}
                 <button
                   type="button"
                   onClick={() => {
@@ -755,7 +731,6 @@ export default function NearbyVets() {
                   All ({vetsWithLiveDistance.length})
                 </button>
 
-                {/* Emergency 24/7 Filter */}
                 <button
                   type="button"
                   aria-pressed={filterEmergency}
@@ -770,7 +745,6 @@ export default function NearbyVets() {
                   <span>24/7 Emergency</span>
                 </button>
 
-                {/* Open Now Filter */}
                 <button
                   type="button"
                   aria-pressed={filterOpenNow}
@@ -785,7 +759,6 @@ export default function NearbyVets() {
                   <span>Open Now</span>
                 </button>
 
-                {/* Reset button (visible when query or filters active) */}
                 {(filterEmergency || filterOpenNow || searchQuery) && (
                   <button
                     type="button"
@@ -799,33 +772,41 @@ export default function NearbyVets() {
                 )}
               </div>
 
-              {/* Clinic Count & Proximity Status */}
               <div className="flex items-center justify-between text-xs font-medium text-foreground/60 dark:text-muted-foreground pt-0.5">
                 <p>
-                  Showing <span className="font-bold text-foreground dark:text-white">{visibleVets.length}</span>
-                  {visibleVets.length < filteredVets.length && ` of ${filteredVets.length}`} {filteredVets.length === 1 ? 'clinic' : 'clinics'}
-                  {userLocation && <span className="ml-1 text-emerald-700 dark:text-emerald-300 dark:text-emerald-400 font-semibold">(nearest first)</span>}
+                  Showing{' '}
+                  <span className="font-bold text-foreground dark:text-white">
+                    {visibleVets.length}
+                  </span>
+                  {visibleVets.length < filteredVets.length && ` of ${filteredVets.length}`}{' '}
+                  {filteredVets.length === 1 ? 'clinic' : 'clinics'}
+                  {userLocation && (
+                    <span className="ml-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+                      (nearest first)
+                    </span>
+                  )}
                 </p>
                 {searchQuery && (
                   <span className="text-[11px] text-foreground/50 dark:text-muted-foreground truncate max-w-[140px]">
-                    for "{searchQuery}"
+                    for &ldquo;{searchQuery}&rdquo;
                   </span>
                 )}
               </div>
             </div>
           </div>
 
-          {/* ── Right Column: Interactive Map & Distance-Ranked List ── */}
+          {/* ── Right Column: Real Interactive Map + Docked Spotlight + Ranked List ── */}
           <div className="min-w-0 @3xl:col-span-8">
-            
             {/* Mobile Tab Toggle */}
             <div className="mb-3 flex rounded-xl border border-border/60 dark:border-border bg-card dark:bg-[#132525] p-1 @3xl:hidden">
               <button
                 type="button"
                 onClick={() => setMobileTab('list')}
                 aria-pressed={mobileTab === 'list'}
-                className={`flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg text-sm font-bold ${
-                  mobileTab === 'list' ? 'bg-brand-sage text-white' : 'text-foreground/65 dark:text-muted-foreground'
+                className={`flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg text-sm font-bold cursor-pointer ${
+                  mobileTab === 'list'
+                    ? 'bg-brand-sage text-white'
+                    : 'text-foreground/65 dark:text-muted-foreground'
                 }`}
               >
                 <List className="size-4" /> Clinics ({filteredVets.length})
@@ -834,176 +815,121 @@ export default function NearbyVets() {
                 type="button"
                 onClick={() => setMobileTab('map')}
                 aria-pressed={mobileTab === 'map'}
-                className={`flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg text-sm font-bold ${
-                  mobileTab === 'map' ? 'bg-brand-sage text-white' : 'text-foreground/65 dark:text-muted-foreground'
+                className={`flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg text-sm font-bold cursor-pointer ${
+                  mobileTab === 'map'
+                    ? 'bg-brand-sage text-white'
+                    : 'text-foreground/65 dark:text-muted-foreground'
                 }`}
               >
                 <MapIcon className="size-4" /> Map View
               </button>
             </div>
 
-            <div className="overflow-hidden rounded-3xl border border-border/70 dark:border-border bg-card dark:bg-[#132525] shadow-sm transition-all">
-              
-              {/* ── Stylized Interactive Area Map ── */}
-              <div className={`relative h-72 sm:h-80 overflow-hidden bg-[#e4ede1] dark:bg-[#0c1a1a] ${mobileTab === 'map' ? 'block' : 'hidden @3xl:block'}`}>
-                
-                {/* SVG Road Network Background */}
-                <svg
-                  aria-hidden="true"
-                  className="absolute inset-0 h-full w-full opacity-90 dark:opacity-40"
-                  viewBox="0 0 720 320"
-                  preserveAspectRatio="none"
+            <div className="overflow-hidden rounded-3xl border border-border/75 dark:border-border bg-card dark:bg-[#132525] shadow-sm transition-all">
+              {/* Interactive Zoomable Leaflet Map */}
+              <div className={mobileTab === 'map' ? 'block' : 'hidden @3xl:block'}>
+                <Suspense
+                  fallback={
+                    <div
+                      aria-label="Loading interactive veterinary clinic map"
+                      className="h-[360px] sm:h-[420px] w-full animate-pulse bg-[#e4ede1]/70 dark:bg-[#0c1a1a]"
+                    />
+                  }
                 >
-                  <path d="M-20 240 C 105 180 135 190 242 135 S 412 110 502 75 S 647 60 750 15" fill="none" stroke="#c8dcce" strokeWidth="40" />
-                  <path d="M-20 240 C 105 180 135 190 242 135 S 412 110 502 75 S 647 60 750 15" fill="none" stroke="#ffffff" strokeWidth="5" />
-                  <path d="M50 -20 C 100 55 155 100 198 175 S 238 270 260 340" fill="none" stroke="#ffffff" strokeWidth="14" />
-                  <path d="M365 -20 C 340 50 362 120 398 170 S 490 250 528 340" fill="none" stroke="#ffffff" strokeWidth="10" />
-                  <path d="M620 -20 C 564 65 581 125 624 190 S 688 265 725 340" fill="none" stroke="#ffffff" strokeWidth="14" />
-                  <path d="M0 80 L720 200 M0 300 L720 110" fill="none" stroke="#ffffff" strokeWidth="4" />
-                  <path d="M286 0 L328 320 M548 0 L445 320" fill="none" stroke="#ffffff" strokeWidth="3" />
-                  <path d="M18 15 h112 v48 H18z M458 210 h91 v60 h-91z M210 25 h72 v38 h-72z" fill="#d2e3cb" opacity=".85" />
-                </svg>
-
-                {/* Top Badge on Map */}
-                <div className="absolute left-3.5 top-3.5 z-20 flex items-center gap-2 rounded-full bg-card/95 dark:bg-[#132525]/95 px-3.5 py-1.5 text-[11px] font-semibold text-foreground dark:text-slate-200 shadow-sm backdrop-blur-sm border border-black/5 dark:border-white/10">
-                  <span className={`size-2 rounded-full ${userLocation ? 'bg-emerald-500 animate-pulse' : 'bg-brand-sage'}`} />
-                  <span>
-                    {userLocation ? currentRegionName : `Sample Directory: ${currentRegionName}`}
-                  </span>
-                </div>
-
-                {/* User's Current Live Location Pin on Map */}
-                {userLocation && (
-                  <div
-                    className="absolute z-30 -translate-x-1/2 -translate-y-1/2 pointer-events-none transition-all duration-500"
-                    style={getMapCoordinates(userLocation.latitude, userLocation.longitude, mapBounds)}
-                    title="Your location"
-                  >
-                    <span className="relative flex size-5 items-center justify-center">
-                      <span className="absolute inline-flex size-full animate-ping rounded-full bg-blue-500 opacity-75" />
-                      <span className="relative inline-flex size-3.5 rounded-full bg-blue-600 ring-2 ring-white shadow-md" />
-                    </span>
-                  </div>
-                )}
-
-                {/* Interactive Clinic Map Pins */}
-                {sortedVets.slice(0, 10).map((vet, index) => {
-                  const isTopNearest = index === 0 && Boolean(userLocation)
-                  const isSelected = activeVet?.id === vet.id
-                  const pos = getMapCoordinates(vet.latitude, vet.longitude, mapBounds)
-
-                  return (
-                    <button
-                      key={vet.id}
-                      type="button"
-                      onClick={() => setSelectedVet(vet)}
-                      className={`absolute z-20 -translate-x-1/2 -translate-y-full rounded-full p-2 shadow-lg ring-2 ring-white dark:ring-slate-900 transition-all transform hover:scale-125 cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#c2410c] text-white scale-125 z-30 ring-amber-300'
-                          : isTopNearest
-                          ? 'bg-emerald-700 text-white scale-110'
-                          : vet.emergency
-                          ? 'bg-rose-700 text-white'
-                          : 'bg-[#1b4332] text-white'
-                      }`}
-                      style={pos}
-                      aria-label={`Select ${vet.name} in ${vet.city}`}
-                      title={`${vet.name} · ${vet.formattedDistance}`}
-                    >
-                      <MapPin className="size-4" />
-                      {isSelected && (
-                        <span className="absolute -top-1 -right-1 size-2.5 rounded-full bg-amber-400 ring-1 ring-white animate-pulse" />
-                      )}
-                    </button>
-                  )
-                })}
-
-                {/* ── Selected Clinic Floating Preview Card ── */}
-                {activeVet ? (
-                  <div className="absolute bottom-3 left-3 right-3 z-30 flex flex-col gap-2 rounded-2xl border border-white/80 dark:border-border bg-card/95 dark:bg-[#132525]/95 p-3.5 sm:p-4 shadow-xl backdrop-blur-md transition-all">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        {/* Header Badges */}
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-brand-accent dark:text-emerald-400">
-                            SELECTED CLINIC
-                          </span>
-                          {activeVet.emergency && (
-                            <span className="rounded-full bg-rose-100 dark:bg-rose-500/15 dark:bg-rose-950/60 px-2 py-0.5 text-[9px] font-bold text-rose-700 dark:text-rose-300 dark:text-rose-300">
-                              24/7 Emergency
-                            </span>
-                          )}
-                          {userLocation && sortedVets[0]?.id === activeVet.id && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-500/15 dark:bg-emerald-950/60 px-2 py-0.5 text-[9px] font-bold text-emerald-800 dark:text-emerald-300 dark:text-emerald-300">
-                              <Sparkles className="size-2.5" /> Nearest to you
-                            </span>
-                          )}
-                        </div>
-                        
-                        {/* Title */}
-                        <p className="truncate text-base sm:text-lg font-black text-foreground dark:text-white mt-0.5">
-                          {activeVet.name}
-                        </p>
-                        
-                        {/* City, Distance, Hours */}
-                        <p className="truncate text-xs text-foreground/75 dark:text-muted-foreground">
-                          {activeVet.city} • <strong className="text-foreground dark:text-white font-bold">{activeVet.formattedDistance}</strong>
-                          {activeVet.hours && ` • ${activeVet.hours}`}
-                        </p>
-                      </div>
-
-                      {/* Quick Circular Action Buttons (Dark Call + Light Navigation) */}
-                      <div className="flex shrink-0 items-center gap-2">
-                        <a
-                          href={`tel:${activeVet.phone.replace(/[^0-9+]/g, '')}`}
-                          aria-label={`Call ${activeVet.name}`}
-                          className="inline-flex size-10 items-center justify-center rounded-full bg-[#163832] dark:bg-[#1a423a] text-white hover:bg-brand-sage transition-all shadow-sm active:scale-95 cursor-pointer"
-                          title={`Call ${activeVet.phone}`}
-                        >
-                          <Phone className="size-4" />
-                        </a>
-                        <a
-                          href={getGoogleMapsRoutingUrl(activeVet, userLocation)}
-                          target="_blank"
-                          rel="noreferrer"
-                          aria-label={`Turn-by-turn directions to ${activeVet.name}`}
-                          className="inline-flex size-10 items-center justify-center rounded-full bg-card dark:bg-card border border-border dark:border-border text-foreground dark:text-emerald-400 hover:bg-muted dark:hover:bg-slate-700 transition-all shadow-xs active:scale-95 cursor-pointer"
-                          title="Open Google Maps Turn-by-Turn GPS Directions"
-                        >
-                          <Navigation className="size-4" />
-                        </a>
-                      </div>
-                    </div>
-
-                    {/* Services Line */}
-                    {activeVet.services && activeVet.services.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/40 dark:border-border text-[11px] text-foreground/75 dark:text-muted-foreground">
-                        <span className="font-semibold text-foreground/60 dark:text-muted-foreground">Services:</span>
-                        {activeVet.services.map((service) => (
-                          <span
-                            key={service}
-                            className="text-foreground dark:text-slate-200 font-medium mr-1.5"
-                          >
-                            {service}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="absolute inset-x-3 bottom-3 rounded-xl bg-card/95 dark:bg-[#132525]/95 p-3 text-sm font-semibold text-foreground/70 dark:text-muted-foreground shadow-sm">
-                    No clinics match these filters.
-                  </div>
-                )}
+                  <VetMap
+                    vets={sortedVets}
+                    selectedVet={activeVet}
+                    userLocation={userLocation}
+                    onSelectVet={handleSelectVetFromMap}
+                    regionLabel={currentRegionName}
+                    isLiveLocation={Boolean(userLocation)}
+                  />
+                </Suspense>
               </div>
 
-              {/* ── Distance-Ranked Clinic List ── */}
-              <div className={`divide-y divide-border/60 dark:divide-slate-800 ${mobileTab === 'list' ? 'block' : 'hidden @3xl:block'}`}>
+              {/* Docked Selected Clinic Spotlight Bar (Below Map, Never Blocks Pins) */}
+              {activeVet && (
+                <div className="border-y border-border/70 bg-background/55 dark:bg-[#0f1f1f] px-4 py-3.5 sm:px-5 sm:py-4">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-brand-accent">
+                          Selected Clinic
+                        </span>
+                        {activeVet.emergency && (
+                          <span className="rounded-full bg-rose-100 dark:bg-rose-950/60 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                            24/7 Emergency
+                          </span>
+                        )}
+                        {userLocation && sortedVets[0]?.id === activeVet.id && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                            <Sparkles className="size-2.5" /> Nearest to you
+                          </span>
+                        )}
+                      </div>
+
+                      <h3 className="mt-0.5 truncate text-base sm:text-lg font-extrabold text-foreground dark:text-white">
+                        {activeVet.name}
+                      </h3>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {activeVet.city} ·{' '}
+                        <strong className="font-mono font-bold text-foreground dark:text-white tabular-nums">
+                          {activeVet.formattedDistance}
+                        </strong>
+                        {activeVet.hours && ` · ${activeVet.hours}`}
+                      </p>
+
+                      {activeVet.services && activeVet.services.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          {activeVet.services.slice(0, 4).map((service) => (
+                            <span
+                              key={service}
+                              className="rounded-full border border-border/70 bg-card px-2 py-0.5 text-[10px] font-semibold text-foreground/80 dark:text-slate-200"
+                            >
+                              {service}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <a
+                        href={`tel:${activeVet.phone.replace(/[^0-9+]/g, '')}`}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-brand-dark px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-brand-sage transition-colors cursor-pointer"
+                      >
+                        <Phone className="size-3.5" />
+                        <span>Call Clinic</span>
+                      </a>
+                      <a
+                        href={getGoogleMapsRoutingUrl(activeVet, userLocation)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-4 py-2 text-xs font-bold text-foreground dark:text-emerald-300 hover:border-brand-sage hover:bg-brand-sage/10 transition-colors cursor-pointer"
+                      >
+                        <Navigation className="size-3.5" />
+                        <span>Get Directions</span>
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Distance-Ranked Clinic List */}
+              <div
+                className={`divide-y divide-border/60 dark:divide-slate-800 ${
+                  mobileTab === 'list' ? 'block' : 'hidden @3xl:block'
+                }`}
+              >
                 {visibleVets.length === 0 ? (
                   <div className="p-8 text-center">
                     <AlertCircle className="mx-auto size-8 text-foreground/30 dark:text-muted-foreground" />
-                    <h3 className="mt-3 font-bold text-foreground dark:text-white">No clinics found</h3>
-                    <p className="mt-1 text-sm text-foreground/65 dark:text-muted-foreground">Try searching another city or reset filters.</p>
+                    <h3 className="mt-3 font-bold text-foreground dark:text-white">
+                      No clinics found
+                    </h3>
+                    <p className="mt-1 text-sm text-foreground/65 dark:text-muted-foreground">
+                      Try searching another city or reset filters.
+                    </p>
                     <button
                       type="button"
                       onClick={handleResetFilters}
@@ -1020,52 +946,57 @@ export default function NearbyVets() {
 
                     return (
                       <div
-                        key={vet.id}
+                        key={`${vet.id}-${vet.name}`}
                         className={`transition-colors ${
                           isSelected
-                            ? 'bg-brand-sage/5 dark:bg-emerald-950/20'
+                            ? 'bg-brand-sage/6 dark:bg-emerald-950/25'
                             : isTopNearest
-                            ? 'bg-emerald-50/50 dark:bg-emerald-500/15 dark:bg-emerald-950/30'
-                            : 'hover:bg-background/30 dark:hover:bg-slate-800/40'
+                              ? 'bg-emerald-50/50 dark:bg-emerald-950/30'
+                              : 'hover:bg-background/30 dark:hover:bg-slate-800/40'
                         }`}
                       >
                         <div className="flex items-center gap-2 p-3.5 sm:gap-4 sm:px-5">
-                          {/* Main Row Info */}
                           <button
                             type="button"
                             onClick={() => selectVet(vet)}
                             aria-pressed={isSelected}
                             className="min-h-11 min-w-0 flex-1 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-sage cursor-pointer"
                           >
-                            {/* Top Line: Name & Badges */}
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                               <span className="font-bold text-sm sm:text-base text-foreground dark:text-white">
                                 {vet.name}
                               </span>
 
                               {isTopNearest && (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-500/15 dark:bg-emerald-950/60 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300 dark:text-emerald-300">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
                                   <Sparkles className="size-2.5" /> Nearest
                                 </span>
                               )}
 
                               {vet.emergency && (
-                                <span className="rounded-full bg-rose-100 dark:bg-rose-500/15 dark:bg-rose-950/50 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300 dark:text-rose-300">
+                                <span className="rounded-full bg-rose-100 dark:bg-rose-950/50 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
                                   24/7 emergency
                                 </span>
                               )}
 
                               <span
                                 className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
-                                  vet.openNow ? 'text-emerald-700 dark:text-emerald-300 dark:text-emerald-400' : 'text-foreground/50 dark:text-muted-foreground'
+                                  vet.openNow
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-foreground/50 dark:text-muted-foreground'
                                 }`}
                               >
-                                <span className={`size-1.5 rounded-full ${vet.openNow ? 'bg-emerald-500' : 'bg-brand-dark/30 dark:bg-slate-600'}`} />
+                                <span
+                                  className={`size-1.5 rounded-full ${
+                                    vet.openNow
+                                      ? 'bg-emerald-500'
+                                      : 'bg-brand-dark/30 dark:bg-slate-600'
+                                  }`}
+                                />
                                 {vet.openNow ? 'Open now' : 'Closed'}
                               </span>
                             </div>
 
-                            {/* Second Line: City · Address */}
                             <div className="mt-1 flex items-center gap-1 text-xs text-foreground/65 dark:text-muted-foreground truncate">
                               <span>{vet.city}</span>
                               <span>·</span>
@@ -1073,11 +1004,12 @@ export default function NearbyVets() {
                             </div>
                           </button>
 
-                          {/* Distance Display */}
                           <div className="shrink-0 text-right pr-1">
                             <span
-                              className={`block text-xs sm:text-sm font-bold ${
-                                isTopNearest ? 'text-emerald-700 dark:text-emerald-300 dark:text-emerald-400 font-extrabold' : 'text-foreground dark:text-white'
+                              className={`block font-mono text-xs sm:text-sm font-bold tabular-nums ${
+                                isTopNearest
+                                  ? 'text-emerald-700 dark:text-emerald-400 font-extrabold'
+                                  : 'text-foreground dark:text-white'
                               }`}
                             >
                               {vet.formattedDistance}
@@ -1087,7 +1019,6 @@ export default function NearbyVets() {
                             </span>
                           </div>
 
-                          {/* Action Buttons: Phone, Directions, Accordion Toggle */}
                           <div className="flex shrink-0 items-center gap-1">
                             <a
                               href={`tel:${vet.phone.replace(/[^0-9+]/g, '')}`}
@@ -1111,7 +1042,10 @@ export default function NearbyVets() {
 
                             <button
                               type="button"
-                              onClick={() => setExpandedClinicId((prev) => (prev === vet.id ? null : vet.id))}
+                              onClick={() =>
+                                setExpandedClinicId((prev) => (prev === vet.id ? null : vet.id))
+                              }
+                              aria-label={isAccordionExpanded ? 'Hide clinic details' : 'View clinic details'}
                               className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-foreground/40 hover:text-foreground dark:text-muted-foreground dark:hover:text-white transition-colors cursor-pointer"
                               title={isAccordionExpanded ? 'Hide details' : 'View clinic details'}
                             >
@@ -1124,31 +1058,37 @@ export default function NearbyVets() {
                           </div>
                         </div>
 
-                        {/* Detailed Clinic Accordion Panel */}
                         {isAccordionExpanded && (
                           <div className="px-5 pb-4 pt-1 border-t border-border/30 dark:border-border/60 bg-background/20 dark:bg-card/40 text-xs space-y-2.5 animate-fade-in">
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-foreground/80 dark:text-muted-foreground">
                               {vet.hours && (
                                 <div className="flex items-center gap-1.5">
                                   <Clock className="size-3.5 text-brand-accent dark:text-emerald-400" />
-                                  <span>Hours: <strong>{vet.hours}</strong></span>
+                                  <span>
+                                    Hours: <strong>{vet.hours}</strong>
+                                  </span>
                                 </div>
                               )}
-                              {typeof vet.latitude === 'number' && typeof vet.longitude === 'number' && (
-                                <div className="flex items-center gap-1.5 text-[11px] text-foreground/60 dark:text-muted-foreground">
-                                  <MapPin className="size-3.5 text-brand-accent dark:text-emerald-400" />
-                                  <span>GPS: {vet.latitude.toFixed(4)}, {vet.longitude.toFixed(4)}</span>
-                                </div>
-                              )}
+                              {typeof vet.latitude === 'number' &&
+                                typeof vet.longitude === 'number' && (
+                                  <div className="flex items-center gap-1.5 text-[11px] text-foreground/60 dark:text-muted-foreground">
+                                    <MapPin className="size-3.5 text-brand-accent dark:text-emerald-400" />
+                                    <span>
+                                      GPS: {vet.latitude.toFixed(4)}, {vet.longitude.toFixed(4)}
+                                    </span>
+                                  </div>
+                                )}
                             </div>
 
                             {vet.services && vet.services.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                                <span className="font-semibold text-foreground/60 dark:text-muted-foreground">Services:</span>
+                                <span className="font-semibold text-foreground/60 dark:text-muted-foreground">
+                                  Services:
+                                </span>
                                 {vet.services.map((svc) => (
                                   <span
                                     key={svc}
-                                    className="rounded-full bg-card dark:bg-card border border-foreground/10 dark:border-border px-2 py-0.5 text-[10px] font-semibold text-foreground dark:text-slate-200"
+                                    className="rounded-full bg-card border border-foreground/10 dark:border-border px-2 py-0.5 text-[10px] font-semibold text-foreground dark:text-slate-200"
                                   >
                                     {svc}
                                   </span>
@@ -1159,7 +1099,7 @@ export default function NearbyVets() {
                             <div className="flex items-center gap-3 pt-1">
                               <a
                                 href={`tel:${vet.phone.replace(/[^0-9+]/g, '')}`}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-dark dark:bg-card px-3 py-1.5 text-xs font-bold text-white hover:bg-brand-sage transition-colors cursor-pointer"
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-dark px-3 py-1.5 text-xs font-bold text-white hover:bg-brand-sage transition-colors cursor-pointer"
                               >
                                 <Phone className="size-3" />
                                 <span>Call {vet.phone}</span>
@@ -1181,14 +1121,15 @@ export default function NearbyVets() {
                   })
                 )}
 
-                {/* Show more / fewer clinics button */}
                 {filteredVets.length > INITIAL_COUNT && (
                   <button
                     type="button"
                     onClick={() => setExpanded((value) => !value)}
                     className="min-h-12 w-full px-4 text-sm font-bold text-brand-accent dark:text-emerald-400 hover:bg-background/60 dark:hover:bg-slate-800/40 transition-colors cursor-pointer text-center"
                   >
-                    {expanded ? 'Show fewer clinics' : `Show ${filteredVets.length - INITIAL_COUNT} more clinics`}
+                    {expanded
+                      ? 'Show fewer clinics'
+                      : `Show ${filteredVets.length - INITIAL_COUNT} more clinics`}
                   </button>
                 )}
               </div>

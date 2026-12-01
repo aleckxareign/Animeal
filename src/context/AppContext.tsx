@@ -40,6 +40,8 @@ type AppState = {
   tasks: ScheduleTask[]
   household: HouseholdMember[]
   customFoods: FoodItem[]
+  foodOverrides?: Record<string, Partial<FoodItem>>
+  hiddenFoodIds?: string[]
 }
 
 const defaultState: AppState = {
@@ -53,6 +55,8 @@ const defaultState: AppState = {
     { id: 'owner', name: 'Me', color: '#44632f', isOwner: true },
   ],
   customFoods: [],
+  foodOverrides: {},
+  hiddenFoodIds: [],
 }
 
 const previewDate = new Date()
@@ -118,6 +122,8 @@ const previewState: AppState = {
     { id: 'preview-maria', name: 'Maria', color: '#164040', isOwner: false },
   ],
   customFoods: [],
+  foodOverrides: {},
+  hiddenFoodIds: [],
 }
 
 type LogFeedingInput = Omit<
@@ -174,6 +180,7 @@ type AppContextType = AppState & {
   addCustomFood: (food: Omit<FoodItem, 'id' | 'verified' | 'isCustom'>) => void
   updateCustomFood: (id: string, updates: Partial<FoodItem>) => void
   removeCustomFood: (id: string) => void
+  restoreHiddenFoods: () => void
   getAllFoods: () => FoodItem[]
   // Live activity ticker selector
   getRecentActivity: (petId?: string, limit?: number) => ActivityTickerItem[]
@@ -903,43 +910,83 @@ function AppProviderInner({
 
   const updateCustomFood = useCallback(
     (id: string, updates: Partial<FoodItem>) => {
-      setState((s) => ({
-        ...s,
-        customFoods: s.customFoods.map((f) => (f.id === id ? { ...f, ...updates } : f)),
-      }))
+      const isCustom = state.customFoods.some((f) => f.id === id)
+      setState((s) => {
+        if (s.customFoods.some((f) => f.id === id)) {
+          return {
+            ...s,
+            customFoods: s.customFoods.map((f) => (f.id === id ? { ...f, ...updates } : f)),
+          }
+        }
+        return {
+          ...s,
+          foodOverrides: {
+            ...(s.foodOverrides ?? {}),
+            [id]: { ...(s.foodOverrides?.[id] ?? {}), ...updates },
+          },
+        }
+      })
 
-      if (isCloudUser) {
+      if (isCloudUser && isCustom) {
         supabaseDb.updateCustomFood(id, updates).catch(() => {})
       }
     },
-    [isCloudUser],
+    [isCloudUser, state.customFoods],
   )
 
   const removeCustomFood = useCallback(
     (id: string) => {
-      setState((s) => ({
-        ...s,
-        customFoods: s.customFoods.filter((f) => f.id !== id),
-      }))
+      const isCustom = state.customFoods.some((f) => f.id === id)
+      setState((s) => {
+        if (s.customFoods.some((f) => f.id === id)) {
+          return {
+            ...s,
+            customFoods: s.customFoods.filter((f) => f.id !== id),
+          }
+        }
+        const nextOverrides = { ...(s.foodOverrides ?? {}) }
+        delete nextOverrides[id]
+        const prevHidden = s.hiddenFoodIds ?? []
+        return {
+          ...s,
+          foodOverrides: nextOverrides,
+          hiddenFoodIds: prevHidden.includes(id) ? prevHidden : [...prevHidden, id],
+        }
+      })
 
-      if (isCloudUser) {
-        supabaseDb.deleteCustomFood(id).catch(() => {})
-      } else {
-        api.deleteCustomFood(id).catch(() => {})
+      if (isCustom) {
+        if (isCloudUser) {
+          supabaseDb.deleteCustomFood(id).catch(() => {})
+        } else {
+          api.deleteCustomFood(id).catch(() => {})
+        }
       }
     },
-    [isCloudUser],
+    [isCloudUser, state.customFoods],
   )
 
+  const restoreHiddenFoods = useCallback(() => {
+    setState((s) => ({
+      ...s,
+      hiddenFoodIds: [],
+    }))
+  }, [])
+
   const getAllFoods = useCallback((): FoodItem[] => {
+    const hiddenSet = new Set(state.hiddenFoodIds ?? [])
+    const overrides = state.foodOverrides ?? {}
     const seenKeys = new Set(
       builtinFoods.map((f) => `${f.brand.toLowerCase()}::${f.name.toLowerCase()}`),
     )
     const uniqueVerified = verifiedCloudFoods.filter(
       (f) => !seenKeys.has(`${f.brand.toLowerCase()}::${f.name.toLowerCase()}`),
     )
-    return [...builtinFoods, ...uniqueVerified, ...state.customFoods]
-  }, [verifiedCloudFoods, state.customFoods])
+    const baseFoods = [...builtinFoods, ...uniqueVerified]
+      .filter((f) => !hiddenSet.has(f.id))
+      .map((f) => (overrides[f.id] ? { ...f, ...overrides[f.id] } : f))
+    const visibleCustom = state.customFoods.filter((f) => !hiddenSet.has(f.id))
+    return [...baseFoods, ...visibleCustom]
+  }, [verifiedCloudFoods, state.customFoods, state.hiddenFoodIds, state.foodOverrides])
 
   // ── Live Activity Ticker selector ──
   const getRecentActivity = useCallback(
@@ -1040,6 +1087,7 @@ function AppProviderInner({
         addCustomFood,
         updateCustomFood,
         removeCustomFood,
+        restoreHiddenFoods,
         getAllFoods,
         getRecentActivity,
       }}
