@@ -13,6 +13,12 @@ import {
   Sun,
   HelpCircle,
   Compass,
+  Utensils,
+  BookOpen,
+  ScanLine,
+  Droplets,
+  MapPin,
+  ArrowUpRight,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { useApp } from '../../context/AppContext'
@@ -25,10 +31,34 @@ import SettingsModal from '../profile/SettingsModal'
 import HelpCenterModal from '../profile/HelpCenterModal'
 
 const exploreLinks = [
-  { to: '/meal-tracker', label: 'Meal Tracker & RER', icon: '🍲', desc: 'Log meals & calories' },
-  { to: '/food-library', label: 'Food Library', icon: '📖', desc: 'Compare local brands & prices' },
-  { to: '/food-scanner', label: 'AI Food Scanner', icon: '📷', desc: 'OCR guaranteed analysis' },
-  { to: '/pet-wellness', label: 'Pet Wellness & Hydration', icon: '💧', desc: 'Hydration & weight trends' },
+  {
+    to: '/meal-tracker',
+    label: 'Meal Tracker & RER',
+    desc: 'Daily calorie targets & portion logs',
+    Icon: Utensils,
+    iconTone: 'bg-amber-100/80 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300',
+  },
+  {
+    to: '/food-library',
+    label: 'Food Library',
+    desc: 'Compare PH brands by cost per 100 kcal',
+    Icon: BookOpen,
+    iconTone: 'bg-brand-sage/15 text-brand-accent',
+  },
+  {
+    to: '/food-scanner',
+    label: 'AI Food Scanner',
+    desc: 'Decode guaranteed analysis & ingredients',
+    Icon: ScanLine,
+    iconTone: 'bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300',
+  },
+  {
+    to: '/pet-wellness',
+    label: 'Pet Wellness & Hydration',
+    desc: 'Water intake & weight milestone trends',
+    Icon: Droplets,
+    iconTone: 'bg-sky-100/80 dark:bg-sky-500/15 text-sky-800 dark:text-sky-300',
+  },
 ]
 
 export default function Navbar() {
@@ -36,7 +66,6 @@ export default function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
 
-  // Explore Tools 3-second grace period timer & outside click detection
   const closeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const exploreDropdownRef = useRef<HTMLLIElement | null>(null)
 
@@ -54,10 +83,9 @@ export default function Navbar() {
 
   const handleExploreMouseLeave = () => {
     clearCloseTimeout()
-    // Keep dropdown open for 0.25 seconds after mo use leaves before closing
     closeTimeoutRef.current = setTimeout(() => {
       setOpen(false)
-    }, 250)
+    }, 220)
   }
 
   const handleExploreToggle = () => {
@@ -65,7 +93,6 @@ export default function Navbar() {
     setOpen((prev) => !prev)
   }
 
-  // Profile Action Modals
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false)
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false)
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false)
@@ -81,7 +108,6 @@ export default function Navbar() {
     setProfileMenuOpen(false)
   }
 
-  // Close Explore Tools if user clicks anywhere outside of it
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
       if (exploreDropdownRef.current && !exploreDropdownRef.current.contains(e.target as Node)) {
@@ -96,129 +122,140 @@ export default function Navbar() {
     }
   }, [])
 
+  const desktopLinkClass = ({ isActive }: { isActive: boolean }) =>
+    `inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-semibold transition-all ${
+      isActive
+        ? 'bg-brand-sage/12 dark:bg-brand-sage/25 text-brand-accent font-bold shadow-2xs ring-1 ring-brand-sage/20'
+        : 'text-foreground/80 dark:text-slate-200 hover:bg-foreground/[0.05] dark:hover:bg-white/[0.06] hover:text-foreground dark:hover:text-white'
+    }`
+
   return (
     <>
       <header
-        className="sticky top-0 z-40 shrink-0 border-b border-border/50 bg-card/95 dark:bg-card/95 backdrop-blur-md transition-all"
+        className="sticky top-0 z-40 shrink-0 border-b border-border/60 bg-background/90 dark:bg-card/92 backdrop-blur-md transition-colors"
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             closeAll()
           }
         }}
       >
-        <nav className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-4 sm:px-8 lg:px-12 py-3.5 sm:py-4">
+        <nav className="mx-auto flex h-16 sm:h-[4.25rem] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           {/* Brand Logo */}
           <Link to="/" onClick={closeAll} className="shrink-0 flex items-center group py-0.5">
             <img
               src={theme === 'dark' ? '/images/logo-white.svg' : '/images/logo.svg'}
               alt="Animeal"
-              className="h-11 sm:h-12 w-auto transition-transform group-hover:scale-[1.02]"
+              className="h-9 sm:h-10 w-auto transition-transform duration-200 group-hover:scale-[1.02]"
             />
           </Link>
 
           {/* Desktop Navigation Links */}
-          <ul className="hidden shrink-0 whitespace-nowrap items-center gap-4 2xl:gap-8 text-sm xl:text-base font-semibold text-foreground dark:text-white xl:flex">
+          <ul className="hidden shrink-0 whitespace-nowrap items-center gap-1.5 xl:gap-2 lg:flex">
             <li>
-              <NavLink
-                to="/"
-                className={({ isActive }) =>
-                  `transition-colors hover:text-brand-accent ${isActive ? 'text-brand-accent font-bold' : ''
-                  }`
-                }
-              >
+              <NavLink to="/" end className={desktopLinkClass}>
                 Home
               </NavLink>
             </li>
 
-            {/* Care Schedule Direct Link */}
             <li id="tour-care-schedule">
-              <NavLink
-                to="/care-schedule"
-                className={({ isActive }) =>
-                  `flex items-center gap-1.5 transition-colors hover:text-brand-accent ${isActive ? 'text-brand-accent font-bold' : ''
-                  }`
-                }
-              >
-                <Calendar className="size-4 text-brand-accent" />
+              <NavLink to="/care-schedule" className={desktopLinkClass}>
+                <Calendar className="size-3.5 text-brand-accent" strokeWidth={2} />
                 <span>Care Schedule</span>
               </NavLink>
             </li>
 
-            {/* Household Direct Link */}
             <li id="tour-household">
-              <NavLink
-                to="/household"
-                className={({ isActive }) =>
-                  `flex items-center gap-1.5 transition-colors hover:text-brand-accent ${isActive ? 'text-brand-accent font-bold' : ''
-                  }`
-                }
-              >
-                <Users className="size-4 text-brand-accent" />
+              <NavLink to="/household" className={desktopLinkClass}>
+                <Users className="size-3.5 text-brand-accent" strokeWidth={2} />
                 <span>Household</span>
               </NavLink>
             </li>
 
-            {/* Explore Tools Dropdown with 3-second grace timer & hover bridge */}
+            {/* Explore Tools Dropdown */}
             <li
               id="tour-explore-tools"
               ref={exploreDropdownRef}
-              className="relative py-1"
+              className="relative"
               onMouseEnter={handleExploreMouseEnter}
               onMouseLeave={handleExploreMouseLeave}
             >
               <button
                 id="explore-trigger"
-                className="flex items-center gap-1.5 transition-colors hover:text-brand-accent focus:outline-none cursor-pointer py-1 px-1 rounded-md"
+                type="button"
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-sage/40 cursor-pointer ${
+                  open
+                    ? 'bg-brand-sage/12 dark:bg-brand-sage/25 text-brand-accent'
+                    : 'text-foreground/80 dark:text-slate-200 hover:bg-foreground/[0.05] dark:hover:bg-white/[0.06] hover:text-foreground dark:hover:text-white'
+                }`}
                 onClick={handleExploreToggle}
                 aria-expanded={open}
                 aria-haspopup="true"
               >
                 <span>Explore Tools</span>
-                <ChevronDown className={`size-4 transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
+                <ChevronDown
+                  className={`size-3.5 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
+                  strokeWidth={2}
+                />
               </button>
 
               {open && (
                 <div
                   id="explore-panel"
-                  className="absolute left-1/2 top-full z-50 mt-2 w-84 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-6rem)] overflow-y-auto -translate-x-1/2 rounded-2xl border border-border/70 dark:border-border bg-card dark:bg-card p-3 shadow-xl ring-1 ring-black/5 animate-scale-in before:absolute before:-top-3 before:inset-x-0 before:h-3 before:content-['']"
+                  className="absolute left-1/2 top-full z-50 mt-2.5 w-[22rem] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-border/80 bg-card p-2.5 shadow-xl shadow-brand-dark/10 dark:shadow-black/40 ring-1 ring-black/5 animate-scale-in before:absolute before:-top-3 before:inset-x-0 before:h-3 before:content-['']"
                   onMouseEnter={handleExploreMouseEnter}
                   onMouseLeave={handleExploreMouseLeave}
                 >
-                  <div className="px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-foreground/50 dark:text-muted-foreground">
-                    Care & Nutrition Modules
+                  <div className="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                    Nutrition &amp; Wellness Suite
                   </div>
-                  {exploreLinks.map((link) => (
-                    <Link
-                      key={link.to}
-                      to={link.to}
-                      onClick={closeAll}
-                      className="flex items-center gap-3.5 rounded-xl px-3.5 py-2.5 transition-colors hover:bg-background/60 dark:hover:bg-slate-800"
-                    >
-                      <span className="text-2xl shrink-0">{link.icon}</span>
-                      <div className="flex-1">
-                        <p className="text-sm font-bold text-foreground dark:text-white">{link.label}</p>
-                        <p className="text-xs text-foreground/65 dark:text-muted-foreground">{link.desc}</p>
-                      </div>
-                    </Link>
-                  ))}
+                  <div className="space-y-0.5">
+                    {exploreLinks.map((link) => {
+                      const Icon = link.Icon
+                      return (
+                        <Link
+                          key={link.to}
+                          to={link.to}
+                          onClick={closeAll}
+                          className="group/item flex items-center gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-background/80 dark:hover:bg-white/[0.05]"
+                        >
+                          <span
+                            className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${link.iconTone}`}
+                          >
+                            <Icon className="size-4" strokeWidth={2} />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="flex items-center justify-between text-sm font-bold text-foreground dark:text-white">
+                              <span>{link.label}</span>
+                              <ArrowUpRight className="size-3.5 opacity-0 -translate-x-1 transition-all group-hover/item:opacity-60 group-hover/item:translate-x-0" />
+                            </p>
+                            <p className="text-xs text-muted-foreground truncate">{link.desc}</p>
+                          </div>
+                        </Link>
+                      )
+                    })}
+                  </div>
                 </div>
               )}
             </li>
 
             <li id="tour-find-vets">
-              <Link to="/#nearby-vets" className="transition-colors hover:text-brand-accent">
-                Find Vets
+              <Link
+                to="/#nearby-vets"
+                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-semibold text-foreground/80 dark:text-slate-200 transition-all hover:bg-foreground/[0.05] dark:hover:bg-white/[0.06] hover:text-foreground dark:hover:text-white"
+              >
+                <MapPin className="size-3.5 text-brand-accent" strokeWidth={2} />
+                <span>Find Vets</span>
               </Link>
             </li>
           </ul>
 
           {/* Right Action Area */}
-          <div className="hidden items-center gap-3 shrink-0 xl:flex">
+          <div className="hidden items-center gap-2.5 shrink-0 lg:flex">
             {/* Active Pet Pill */}
             {activePet && (
               <Link
                 to="/meal-tracker"
-                className="flex items-center gap-2 rounded-full border border-border/80 dark:border-border bg-background/60 dark:bg-card px-3.5 py-1.5 text-sm font-medium text-foreground dark:text-white shadow-2xs transition hover:bg-card dark:hover:bg-slate-700 hover:border-brand-sage/40"
+                className="flex items-center gap-2 rounded-full border border-border/80 bg-card/80 px-3 py-1 text-xs font-medium text-foreground dark:text-white shadow-2xs transition hover:bg-card hover:border-brand-sage/45"
                 title={`Active Pet: ${activePet.name}`}
               >
                 <PetAvatar
@@ -228,18 +265,19 @@ export default function Navbar() {
                   name={activePet.name}
                   size="xs"
                 />
-                <span className="max-w-[120px] truncate font-bold">{activePet.name}</span>
-                <span className="shrink-0 text-xs text-foreground/60 dark:text-muted-foreground">({activePet.weight} kg)</span>
+                <span className="max-w-[100px] truncate font-bold">{activePet.name}</span>
+                <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                  {activePet.weight} kg
+                </span>
               </Link>
             )}
 
             {isLoggedIn ? (
-              /* ── User Profile Circle Nav ── */
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setProfileMenuOpen((v) => !v)}
-                  className="group relative flex size-10 items-center justify-center rounded-full ring-2 ring-brand-sage/40 hover:ring-brand-sage transition transform hover:scale-105 active:scale-95 focus:outline-none cursor-pointer"
+                  className="group relative flex size-9 items-center justify-center rounded-full ring-2 ring-brand-sage/35 hover:ring-brand-sage transition transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-sage cursor-pointer"
                   title="Profile Menu & Settings"
                   aria-expanded={profileMenuOpen}
                 >
@@ -250,106 +288,103 @@ export default function Navbar() {
                       className="size-full rounded-full object-cover"
                     />
                   ) : (
-                    <div className="size-full rounded-full bg-brand-sage text-white font-bold text-sm flex items-center justify-center">
+                    <div className="size-full rounded-full bg-brand-sage text-white font-bold text-xs flex items-center justify-center">
                       {user?.fullName ? user.fullName[0].toUpperCase() : 'U'}
                     </div>
                   )}
-                  <span className="absolute bottom-0 right-0 size-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
+                  <span className="absolute bottom-0 right-0 size-2.5 rounded-full bg-emerald-500 ring-2 ring-background dark:ring-card" />
                 </button>
 
-                {/* Profile Nav Dropdown Menu */}
                 {profileMenuOpen && (
                   <div
-                    className="absolute right-0 top-full z-50 mt-2.5 w-64 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-2xl border border-border/90 dark:border-border bg-card dark:bg-card p-2 shadow-2xl ring-1 ring-black/5 animate-scale-in"
+                    className="absolute right-0 top-full z-50 mt-2.5 w-64 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-2xl border border-border/90 bg-card p-2 shadow-2xl ring-1 ring-black/5 animate-scale-in"
                     onMouseLeave={() => setProfileMenuOpen(false)}
                   >
-                    {/* Header info */}
-                    <div className="px-3.5 py-2.5 border-b border-border dark:border-border">
+                    <div className="px-3.5 py-2.5 border-b border-border">
                       <p className="text-xs font-bold text-foreground dark:text-white truncate">
                         {user?.fullName || 'Pinoy Pet Parent'}
                       </p>
-                      <p className="text-[11px] text-muted-foreground dark:text-muted-foreground truncate">
+                      <p className="text-[11px] text-muted-foreground truncate">
                         {user?.email || 'user@animeal.ph'}
                       </p>
                     </div>
 
-                    {/* Menu items */}
                     <div className="py-1 space-y-0.5">
-                      {/* 1. My Profile */}
                       <button
+                        type="button"
                         onClick={() => {
                           setProfileMenuOpen(false)
                           setIsProfileModalOpen(true)
                         }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-muted-foreground dark:text-slate-200 hover:bg-background/60 dark:hover:bg-slate-800 transition text-left cursor-pointer"
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-muted-foreground dark:text-slate-200 hover:bg-background/60 dark:hover:bg-white/[0.06] transition text-left cursor-pointer"
                       >
                         <UserIcon className="size-4 text-brand-accent" />
                         <span>My Profile</span>
                       </button>
 
-                      {/* 2. Settings */}
                       <button
+                        type="button"
                         onClick={() => {
                           setProfileMenuOpen(false)
                           setIsSettingsModalOpen(true)
                         }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-muted-foreground dark:text-slate-200 hover:bg-background/60 dark:hover:bg-slate-800 transition text-left cursor-pointer"
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-muted-foreground dark:text-slate-200 hover:bg-background/60 dark:hover:bg-white/[0.06] transition text-left cursor-pointer"
                       >
                         <SettingsIcon className="size-4 text-brand-accent" />
                         <span>Settings</span>
                       </button>
 
-                      {/* 3. Dark mode / Light mode */}
                       <button
+                        type="button"
                         onClick={toggleTheme}
-                        className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-muted-foreground dark:text-slate-200 hover:bg-background/60 dark:hover:bg-slate-800 transition text-left cursor-pointer"
+                        className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-muted-foreground dark:text-slate-200 hover:bg-background/60 dark:hover:bg-white/[0.06] transition text-left cursor-pointer"
                       >
                         <div className="flex items-center gap-2.5">
                           {theme === 'dark' ? (
                             <Sun className="size-4 text-amber-400" />
                           ) : (
-                            <Moon className="size-4 text-indigo-500" />
+                            <Moon className="size-4 text-brand-dark" />
                           )}
                           <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
                         </div>
-                        <span className="text-[10px] font-semibold text-muted-foreground dark:text-muted-foreground uppercase tracking-wider">
+                        <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
                           {theme === 'dark' ? 'Dark' : 'Light'}
                         </span>
                       </button>
 
-                      {/* 4. Help center */}
                       <button
+                        type="button"
                         onClick={() => {
                           setProfileMenuOpen(false)
                           setIsHelpModalOpen(true)
                         }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-muted-foreground dark:text-slate-200 hover:bg-background/60 dark:hover:bg-slate-800 transition text-left cursor-pointer"
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-muted-foreground dark:text-slate-200 hover:bg-background/60 dark:hover:bg-white/[0.06] transition text-left cursor-pointer"
                       >
                         <HelpCircle className="size-4 text-brand-accent" />
                         <span>Help Center</span>
                       </button>
 
-                      {/* 5. App Tour & Guide */}
                       <button
+                        type="button"
                         onClick={() => {
                           setProfileMenuOpen(false)
                           window.dispatchEvent(new CustomEvent('open-animeal-tour'))
                         }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-muted-foreground dark:text-slate-200 hover:bg-background/60 dark:hover:bg-slate-800 transition text-left cursor-pointer"
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-muted-foreground dark:text-slate-200 hover:bg-background/60 dark:hover:bg-white/[0.06] transition text-left cursor-pointer"
                       >
                         <Compass className="size-4 text-brand-accent" />
                         <span>App Tour &amp; Guide</span>
                       </button>
                     </div>
 
-                    {/* 6. Logout */}
-                    <div className="pt-1 border-t border-border dark:border-border">
+                    <div className="pt-1 border-t border-border">
                       <button
+                        type="button"
                         onClick={() => {
                           setProfileMenuOpen(false)
                           logout()
                         }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-red-600 dark:text-red-300 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition text-left cursor-pointer"
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition text-left cursor-pointer"
                       >
                         <LogOut className="size-4" />
                         <span>Logout</span>
@@ -359,12 +394,12 @@ export default function Navbar() {
                 )}
               </div>
             ) : (
-              <div className="flex items-center gap-2.5">
-                <Button to="/login" variant="ghost" size="sm" className="font-bold text-foreground text-sm sm:text-base px-3.5 py-2">
+              <div className="flex items-center gap-2">
+                <Button to="/login" variant="ghost" size="sm" className="font-semibold text-foreground text-sm px-3.5">
                   Sign In
                 </Button>
-                <Button to="/login" size="sm" className="font-bold shadow-xs text-sm sm:text-base px-4 py-2">
-                  <span>Get Started</span>
+                <Button to="/login" size="sm" className="font-semibold shadow-2xs text-sm px-4 rounded-full">
+                  <span>Get Started Free</span>
                 </Button>
               </div>
             )}
@@ -373,21 +408,22 @@ export default function Navbar() {
           {/* Mobile menu trigger button */}
           <button
             id="mobile-menu-trigger"
-            className="flex size-11 items-center justify-center rounded-xl border border-border/80 text-foreground dark:text-white xl:hidden hover:bg-background/50 cursor-pointer"
+            type="button"
+            className="flex size-10 items-center justify-center rounded-xl border border-border/80 text-foreground dark:text-white lg:hidden hover:bg-background/60 cursor-pointer"
             onClick={() => setMobileOpen((v) => !v)}
             aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={mobileOpen}
           >
-            {mobileOpen ? <X className="size-6" /> : <Menu className="size-6" />}
+            {mobileOpen ? <X className="size-5" /> : <Menu className="size-5" />}
           </button>
         </nav>
 
         {/* Mobile menu dropdown drawer */}
         {mobileOpen && (
-          <div className="border-t border-border/60 bg-card/95 dark:bg-card/95 max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain px-6 pb-8 pt-4 backdrop-blur-md xl:hidden animate-slide-up">
+          <div className="border-t border-border/60 bg-card/98 max-h-[calc(100dvh-4.25rem)] overflow-y-auto overscroll-contain px-5 pb-7 pt-4 backdrop-blur-md lg:hidden animate-slide-up">
             {activePet && (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-background dark:bg-card p-3.5 text-sm">
-                <div className="flex items-center gap-2 font-bold text-foreground dark:text-white">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-background/70 p-3.5 text-sm">
+                <div className="flex items-center gap-2.5 font-bold text-foreground dark:text-white">
                   <PetAvatar
                     avatarUrl={activePet.avatarUrl}
                     avatarEmoji={activePet.avatarEmoji}
@@ -395,78 +431,138 @@ export default function Navbar() {
                     name={activePet.name}
                     size="sm"
                   />
-                  <span>{activePet.name} ({activePet.breed})</span>
+                  <div>
+                    <p className="leading-tight">{activePet.name}</p>
+                    <p className="text-xs font-normal text-muted-foreground">
+                      {activePet.breed || activePet.species} · {activePet.weight} kg
+                    </p>
+                  </div>
                 </div>
-                <Link to="/meal-tracker" onClick={closeAll} className="font-bold text-brand-accent hover:underline">
-                  View Tracker →
+                <Link
+                  to="/meal-tracker"
+                  onClick={closeAll}
+                  className="text-xs font-bold text-brand-accent hover:underline"
+                >
+                  Open Tracker →
                 </Link>
               </div>
             )}
 
-            <ul className="space-y-1.5 font-semibold text-foreground dark:text-white text-base">
+            <ul className="space-y-1 font-semibold text-foreground dark:text-white text-sm">
               <li>
-                <Link to="/" onClick={closeAll} className="block rounded-lg px-3.5 py-3 hover:bg-background/60 dark:hover:bg-slate-800">
+                <NavLink
+                  to="/"
+                  end
+                  onClick={closeAll}
+                  className={({ isActive }) =>
+                    `block rounded-xl px-3.5 py-2.5 transition ${
+                      isActive ? 'bg-brand-sage/12 text-brand-accent font-bold' : 'hover:bg-background/70'
+                    }`
+                  }
+                >
                   Home
-                </Link>
+                </NavLink>
               </li>
 
               <li>
-                <Link to="/care-schedule" onClick={closeAll} className="flex items-center gap-2 rounded-lg px-3.5 py-3 hover:bg-background/60 dark:hover:bg-slate-800">
-                  <Calendar className="size-5 text-brand-accent" />
-                  <span>Care Schedule & Reminders</span>
-                </Link>
+                <NavLink
+                  to="/care-schedule"
+                  onClick={closeAll}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 transition ${
+                      isActive ? 'bg-brand-sage/12 text-brand-accent font-bold' : 'hover:bg-background/70'
+                    }`
+                  }
+                >
+                  <Calendar className="size-4 text-brand-accent" />
+                  <span>Care Schedule &amp; Reminders</span>
+                </NavLink>
               </li>
 
               <li>
-                <Link to="/household" onClick={closeAll} className="flex items-center gap-2 rounded-lg px-3.5 py-3 hover:bg-background/60 dark:hover:bg-slate-800">
-                  <Users className="size-5 text-brand-accent" />
+                <NavLink
+                  to="/household"
+                  onClick={closeAll}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 transition ${
+                      isActive ? 'bg-brand-sage/12 text-brand-accent font-bold' : 'hover:bg-background/70'
+                    }`
+                  }
+                >
+                  <Users className="size-4 text-brand-accent" />
                   <span>Shared Household</span>
-                </Link>
+                </NavLink>
               </li>
 
               <li className="pt-2">
-                <p className="px-3.5 text-xs font-bold uppercase tracking-wider text-foreground/50 dark:text-muted-foreground">
+                <p className="px-3.5 pb-1 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                   Explore Tools
                 </p>
-                <div className="mt-1 space-y-1">
-                  {exploreLinks.map((link) => (
-                    <Link
-                      key={link.to}
-                      to={link.to}
-                      onClick={closeAll}
-                      className="flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm hover:bg-background/60 dark:hover:bg-slate-800"
-                    >
-                      <span className="text-xl">{link.icon}</span>
-                      <span className="font-medium text-foreground dark:text-white">{link.label}</span>
-                    </Link>
-                  ))}
+                <div className="space-y-0.5">
+                  {exploreLinks.map((link) => {
+                    const Icon = link.Icon
+                    return (
+                      <NavLink
+                        key={link.to}
+                        to={link.to}
+                        onClick={closeAll}
+                        className={({ isActive }) =>
+                          `flex items-center gap-3 rounded-xl px-3.5 py-2.5 transition ${
+                            isActive ? 'bg-brand-sage/12 text-brand-accent font-bold' : 'hover:bg-background/70'
+                          }`
+                        }
+                      >
+                        <span className={`flex size-8 items-center justify-center rounded-lg ${link.iconTone}`}>
+                          <Icon className="size-4" />
+                        </span>
+                        <span className="font-medium text-foreground dark:text-white">{link.label}</span>
+                      </NavLink>
+                    )
+                  })}
                 </div>
               </li>
 
               <li className="pt-2">
-                <Link to="/ask-mealie" onClick={closeAll} className="flex items-center justify-between rounded-xl bg-brand-sage/10 px-4 py-3 hover:bg-brand-sage/20 text-brand-accent font-bold">
-                  <span className="flex min-w-0 items-center gap-2"><img src="/images/logo-only.svg" alt="" className="size-6 shrink-0 rounded-full bg-brand-cream p-0.5 object-contain" />Ask Mealie (AI Assistant)</span>
-                  <Badge variant="secondary" className="text-xs bg-brand-sage text-white font-bold">AI</Badge>
+                <Link
+                  to="/ask-mealie"
+                  onClick={closeAll}
+                  className="flex items-center justify-between rounded-xl bg-brand-sage/12 px-3.5 py-2.5 hover:bg-brand-sage/20 text-brand-accent font-bold"
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <img
+                      src="/images/logo-only.svg"
+                      alt=""
+                      className="size-6 shrink-0 rounded-full bg-brand-cream p-0.5 object-contain"
+                    />
+                    <span>Ask Mealie Assistant</span>
+                  </span>
+                  <Badge variant="secondary" className="text-[10px] bg-brand-sage text-white font-bold">
+                    AI
+                  </Badge>
                 </Link>
               </li>
 
               <li>
-                <Link to="/#nearby-vets" onClick={closeAll} className="block rounded-lg px-3.5 py-3 hover:bg-background/60 dark:hover:bg-slate-800">
-                  Find Vets
+                <Link
+                  to="/#nearby-vets"
+                  onClick={closeAll}
+                  className="flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 hover:bg-background/70"
+                >
+                  <MapPin className="size-4 text-brand-accent" />
+                  <span>Find Vets</span>
                 </Link>
               </li>
             </ul>
 
-            {/* Mobile Profile / Settings Links */}
             {isLoggedIn ? (
-              <div className="mt-6 pt-4 border-t border-border space-y-2">
+              <div className="mt-5 pt-4 border-t border-border space-y-1">
                 <button
                   type="button"
                   onClick={() => {
                     closeAll()
                     setIsProfileModalOpen(true)
                   }}
-                  className="w-full flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm font-bold text-foreground dark:text-white hover:bg-muted dark:hover:bg-slate-800"
+                  className="w-full flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm font-semibold text-foreground dark:text-white hover:bg-muted"
                 >
                   <UserIcon className="size-4 text-brand-accent" />
                   <span>My Profile</span>
@@ -478,7 +574,7 @@ export default function Navbar() {
                     closeAll()
                     setIsSettingsModalOpen(true)
                   }}
-                  className="w-full flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm font-bold text-foreground dark:text-white hover:bg-muted dark:hover:bg-slate-800"
+                  className="w-full flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm font-semibold text-foreground dark:text-white hover:bg-muted"
                 >
                   <SettingsIcon className="size-4 text-brand-accent" />
                   <span>Settings</span>
@@ -487,10 +583,14 @@ export default function Navbar() {
                 <button
                   type="button"
                   onClick={toggleTheme}
-                  className="w-full flex items-center justify-between py-2.5 px-3 rounded-xl text-sm font-bold text-foreground dark:text-white hover:bg-muted dark:hover:bg-slate-800"
+                  className="w-full flex items-center justify-between py-2.5 px-3 rounded-xl text-sm font-semibold text-foreground dark:text-white hover:bg-muted"
                 >
                   <div className="flex items-center gap-2.5">
-                    {theme === 'dark' ? <Sun className="size-4 text-amber-400" /> : <Moon className="size-4 text-indigo-500" />}
+                    {theme === 'dark' ? (
+                      <Sun className="size-4 text-amber-400" />
+                    ) : (
+                      <Moon className="size-4 text-brand-dark" />
+                    )}
                     <span>Theme: {theme === 'dark' ? 'Dark' : 'Light'}</span>
                   </div>
                 </button>
@@ -501,7 +601,7 @@ export default function Navbar() {
                     closeAll()
                     setIsHelpModalOpen(true)
                   }}
-                  className="w-full flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm font-bold text-foreground dark:text-white hover:bg-muted dark:hover:bg-slate-800"
+                  className="w-full flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm font-semibold text-foreground dark:text-white hover:bg-muted"
                 >
                   <HelpCircle className="size-4 text-brand-accent" />
                   <span>Help Center</span>
@@ -513,32 +613,36 @@ export default function Navbar() {
                     closeAll()
                     window.dispatchEvent(new CustomEvent('open-animeal-tour'))
                   }}
-                  className="w-full flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm font-bold text-foreground dark:text-white hover:bg-muted dark:hover:bg-slate-800"
+                  className="w-full flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm font-semibold text-foreground dark:text-white hover:bg-muted"
                 >
                   <Compass className="size-4 text-brand-accent" />
                   <span>App Tour &amp; Guide</span>
                 </button>
 
                 <button
-                  onClick={() => { logout(); closeAll() }}
-                  className="w-full mt-2 rounded-xl border border-red-200 dark:border-red-400/30 dark:border-red-900 py-3 text-sm font-bold text-red-600 dark:text-red-300 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                  type="button"
+                  onClick={() => {
+                    logout()
+                    closeAll()
+                  }}
+                  className="w-full mt-2 rounded-xl border border-red-200 dark:border-red-900/60 py-2.5 text-sm font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
                 >
                   Log Out
                 </button>
               </div>
             ) : (
-              <div className="mt-6 pt-4 border-t border-border flex gap-3">
+              <div className="mt-5 pt-4 border-t border-border flex gap-2.5">
                 <Link
                   to="/login"
                   onClick={closeAll}
-                  className="flex-1 rounded-xl border border-border/80 bg-card py-3 text-center text-sm font-bold text-foreground"
+                  className="flex-1 rounded-xl border border-border/80 bg-card py-2.5 text-center text-sm font-bold text-foreground"
                 >
                   Sign In
                 </Link>
                 <Link
                   to="/login"
                   onClick={closeAll}
-                  className="flex-1 rounded-xl bg-brand-sage py-3 text-center text-sm font-bold text-white shadow-xs"
+                  className="flex-1 rounded-xl bg-brand-sage py-2.5 text-center text-sm font-bold text-white shadow-2xs"
                 >
                   Get Started Free
                 </Link>
@@ -548,7 +652,6 @@ export default function Navbar() {
         )}
       </header>
 
-      {/* Profile Modals */}
       <ProfileModal isOpen={isProfileModalOpen} onClose={() => setIsProfileModalOpen(false)} />
       <SettingsModal isOpen={isSettingsModalOpen} onClose={() => setIsSettingsModalOpen(false)} />
       <HelpCenterModal isOpen={isHelpModalOpen} onClose={() => setIsHelpModalOpen(false)} />

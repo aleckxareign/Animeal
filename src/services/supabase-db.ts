@@ -974,15 +974,21 @@ export const supabaseDb = {
       if (error) throw error
       if (!data || data.length === 0) return []
 
-      return data.map((row, idx) => ({
+      const mapped: Vet[] = data.map((row, idx) => ({
         id: row.id || idx + 1,
         name: row.name,
         address: row.address,
         city: row.city,
         phone: row.phone,
         distance: row.distance || '2.5 km',
-        latitude: row.latitude ? Number(row.latitude) : undefined,
-        longitude: row.longitude ? Number(row.longitude) : undefined,
+        latitude:
+          row.latitude !== null && row.latitude !== undefined && Number.isFinite(Number(row.latitude))
+            ? Number(row.latitude)
+            : undefined,
+        longitude:
+          row.longitude !== null && row.longitude !== undefined && Number.isFinite(Number(row.longitude))
+            ? Number(row.longitude)
+            : undefined,
         emergency: Boolean(row.emergency),
         openNow: Boolean(row.open_now),
         hours: row.hours || undefined,
@@ -990,6 +996,25 @@ export const supabaseDb = {
         rating: row.rating ? Number(row.rating) : 4.5,
         verified: Boolean(row.verified ?? true),
       }))
+
+      const byKey = new Map<string, Vet>()
+      for (const vet of mapped) {
+        const key = `${(vet.name || '').trim().toLowerCase()}|${(vet.city || '').trim().toLowerCase()}`
+        const existing = byKey.get(key)
+        if (!existing) {
+          byKey.set(key, vet)
+        } else {
+          const existingHasCoords =
+            typeof existing.latitude === 'number' && typeof existing.longitude === 'number'
+          const currentHasCoords =
+            typeof vet.latitude === 'number' && typeof vet.longitude === 'number'
+          if (!existingHasCoords && currentHasCoords) {
+            byKey.set(key, vet)
+          }
+        }
+      }
+
+      return Array.from(byKey.values())
     } catch (err) {
       console.error('Failed to load vets directory from Supabase:', err)
       return []

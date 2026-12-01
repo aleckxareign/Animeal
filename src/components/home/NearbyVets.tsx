@@ -5,13 +5,11 @@ import {
   AlertCircle,
   Search,
   Navigation,
-  Compass,
   List,
   Map as MapIcon,
   Loader2,
   Sparkles,
   Clock,
-  Check,
   RotateCcw,
   ChevronDown,
   ChevronUp,
@@ -494,22 +492,19 @@ export default function NearbyVets() {
   }
 
   return (
-    <section id="nearby-vets" className="bg-background/60 dark:bg-[#0d1717] py-12 sm:py-16 lg:py-20 transition-colors duration-300">
-      <div className="@container mx-auto max-w-7xl px-5 sm:px-8 lg:px-10">
+    <section id="nearby-vets" className="reveal-on-scroll bg-background/60 dark:bg-[#0d1717] py-16 sm:py-20 lg:py-24 border-b border-border/60 transition-colors duration-300">
+      <div className="@container mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="grid items-start gap-8 @3xl:grid-cols-12 @3xl:gap-10">
           
           {/* ── Left Column: Search & Location Controls ── */}
           <div className="@3xl:col-span-4 space-y-4">
-            <span className="inline-flex items-center gap-2 rounded-full bg-brand-sage/10 dark:bg-emerald-950/40 px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider text-brand-accent dark:text-emerald-400">
-              <Compass className="size-4" /> NEAREST VET FINDER
-            </span>
-            
-            <h2 className="font-display text-3xl font-extrabold tracking-tight text-foreground dark:text-white sm:text-4xl">
-              Find the nearest vet.
+            <h2 className="font-display text-3xl font-extrabold tracking-tight text-foreground dark:text-white sm:text-4xl lg:text-[2.5rem] lg:leading-[1.12]">
+              Help Is Always Within Reach.
             </h2>
             
-            <p className="text-sm leading-relaxed text-foreground/75 dark:text-muted-foreground sm:text-base">
-              Instant distance and directions to verified veterinary clinics and 24/7 animal hospitals near you.
+            <p className="text-sm leading-relaxed text-foreground/80 dark:text-slate-300 sm:text-base">
+              Find nearby veterinary clinics and animal hospitals, check available contact
+              information, and get directions when your pet needs professional care.
             </p>
 
             {/* ── User Location & Proximity Status Card ── */}
@@ -765,13 +760,14 @@ export default function NearbyVets() {
                   type="button"
                   aria-pressed={filterEmergency}
                   onClick={() => setFilterEmergency((value) => !value)}
-                  className={`min-h-9 rounded-full px-3.5 text-xs font-bold transition-all cursor-pointer ${
+                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-bold transition-all cursor-pointer ${
                     filterEmergency
                       ? 'bg-rose-600 text-white shadow-xs ring-2 ring-rose-500/30'
                       : 'border border-foreground/15 dark:border-border bg-card dark:bg-[#132525] text-foreground/75 dark:text-muted-foreground hover:bg-background dark:hover:bg-[#1a3333]'
                   }`}
                 >
-                  🚨 24/7 Emergency
+                  <AlertCircle className="size-3.5" />
+                  <span>24/7 Emergency</span>
                 </button>
 
                 {/* Open Now Filter */}
@@ -779,13 +775,14 @@ export default function NearbyVets() {
                   type="button"
                   aria-pressed={filterOpenNow}
                   onClick={() => setFilterOpenNow((value) => !value)}
-                  className={`min-h-9 rounded-full px-3.5 text-xs font-bold transition-all cursor-pointer ${
+                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-bold transition-all cursor-pointer ${
                     filterOpenNow
                       ? 'bg-emerald-700 text-white shadow-xs ring-2 ring-emerald-500/30'
                       : 'border border-foreground/15 dark:border-border bg-card dark:bg-[#132525] text-foreground/75 dark:text-muted-foreground hover:bg-background dark:hover:bg-[#1a3333]'
                   }`}
                 >
-                  🟢 Open Now
+                  <span className="size-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                  <span>Open Now</span>
                 </button>
 
                 {/* Reset button (visible when query or filters active) */}
@@ -870,7 +867,9 @@ export default function NearbyVets() {
                 {/* Top Badge on Map */}
                 <div className="absolute left-3.5 top-3.5 z-20 flex items-center gap-2 rounded-full bg-card/95 dark:bg-[#132525]/95 px-3.5 py-1.5 text-[11px] font-semibold text-foreground dark:text-slate-200 shadow-sm backdrop-blur-sm border border-black/5 dark:border-white/10">
                   <span className={`size-2 rounded-full ${userLocation ? 'bg-emerald-500 animate-pulse' : 'bg-brand-sage'}`} />
-                  <span>• {currentRegionName}</span>
+                  <span>
+                    {userLocation ? currentRegionName : `Sample Directory: ${currentRegionName}`}
+                  </span>
                 </div>
 
                 {/* User's Current Live Location Pin on Map */}
