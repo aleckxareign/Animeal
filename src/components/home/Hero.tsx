@@ -1,8 +1,32 @@
 import { Sparkles, Heart, ShieldCheck, ArrowRight } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import Button from '../ui/button'
 import { Badge } from '../ui/badge'
+import { useApp } from '../../context/AppContext'
+import { useAuth } from '../../context/AuthContext'
 
 export default function Hero({ className = '' }: { className?: string }) {
+  const { isLoggedIn } = useAuth()
+  const { activePet, getTodayCalories, getTodayWater } = useApp()
+
+  const realPet = isLoggedIn && activePet && activePet.id !== 'preview-bruno' ? activePet : null
+  const isLoggedInEmpty = isLoggedIn && !realPet
+
+  const todayCalories = realPet ? getTodayCalories(realPet.id) : 0
+  const calorieTarget = realPet ? realPet.dailyCalorieTarget || 0 : 0
+  const caloriePct =
+    calorieTarget > 0 ? Math.min(100, Math.round((todayCalories / calorieTarget) * 100)) : 0
+
+  const todayWater = realPet ? getTodayWater(realPet.id) : 0
+  const waterGoal = realPet ? realPet.waterGoal || Math.round(realPet.weight * 50) : 0
+
+  const calorieStatus =
+    calorieTarget > 0 && todayCalories > calorieTarget * 1.05
+      ? { label: 'Over Target', cls: 'bg-rose-100 dark:bg-rose-500/15 text-rose-800 dark:text-rose-300' }
+      : calorieTarget > 0 && todayCalories >= calorieTarget * 0.8
+        ? { label: 'Target Met', cls: 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300' }
+        : { label: 'On Track', cls: 'bg-amber-100 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300' }
+
   return (
     <section className={`bg-background py-8 sm:py-10 lg:py-12 landing-wide:pt-3 landing-wide:pb-6 flex-1 flex flex-col justify-center ${className}`}>
       <div className="mx-auto grid w-full max-w-[98.5rem] items-center gap-8 px-5 sm:px-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-10 lg:px-10 landing-wide:gap-12">
@@ -81,32 +105,105 @@ export default function Hero({ className = '' }: { className?: string }) {
 
           {/* Floating Live Metric Card (Floats on wide screens) */}
           <div className="min-w-0 rounded-2xl bg-card p-4 shadow-md landing-wide:absolute landing-wide:bottom-0 landing-wide:left-5 landing-wide:z-10 landing-wide:w-[23rem] landing-wide:rounded-[1.75rem] landing-wide:px-5 landing-wide:py-5 landing-wide:shadow-2xl">
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 text-sm landing-wide:text-base">
-              <div className="flex items-center gap-2.5">
-                <span className="flex size-8 shrink-0 items-center landing-wide:size-10 justify-center rounded-full bg-amber-100 dark:bg-amber-500/15 text-base">
-                  🐕
-                </span>
-                <div>
-                  <p className="font-bold text-foreground leading-none">Bruno's Plate</p>
-                  <p className="text-xs text-foreground/75 landing-wide:text-sm mt-0.5">Golden Retriever • 12 kg</p>
+            {isLoggedInEmpty ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 text-sm landing-wide:text-base">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-8 shrink-0 items-center landing-wide:size-10 justify-center rounded-full bg-brand-sage/15 text-base">
+                      🐾
+                    </span>
+                    <div>
+                      <p className="font-bold text-foreground leading-none">No Pet Profile Yet</p>
+                      <p className="text-xs text-foreground/75 landing-wide:text-sm mt-0.5">
+                        Add your cat or dog to start
+                      </p>
+                    </div>
+                  </div>
+                  <Link
+                    to="/meal-tracker"
+                    className="rounded-full bg-brand-sage/15 px-2.5 py-1 text-xs font-bold text-brand-accent hover:bg-brand-sage/25 transition-colors"
+                  >
+                    + Add Pet
+                  </Link>
                 </div>
-              </div>
-              <span className="rounded-full bg-emerald-100 dark:bg-emerald-500/15 px-2.5 py-1 text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                Target Met
-              </span>
-            </div>
 
-            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-2 font-mono text-sm font-bold text-foreground landing-wide:mt-5 landing-wide:text-base">
-              <span className="font-sans text-xs font-medium text-foreground/75 landing-wide:text-sm">Calories Today</span>
-              <span>540 / 720 kcal</span>
-            </div>
-            <div className="mt-2 h-2.5 landing-wide:h-3 w-full rounded-full bg-brand-dark/10 overflow-hidden">
-              <div className="h-full rounded-full bg-brand-sage" style={{ width: '75%' }} />
-            </div>
-            <p className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 text-xs text-foreground/75 landing-wide:text-sm">
-              <span>Hydration: 450ml / 600ml</span>
-              <span className="text-brand-accent font-bold">Healthy Range ✓</span>
-            </p>
+                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-2 font-mono text-sm font-bold text-foreground landing-wide:mt-5 landing-wide:text-base">
+                  <span className="font-sans text-xs font-medium text-foreground/75 landing-wide:text-sm">Calories Today</span>
+                  <span>0 / 0 kcal</span>
+                </div>
+                <div className="mt-2 h-2.5 landing-wide:h-3 w-full rounded-full bg-brand-dark/10 overflow-hidden">
+                  <div className="h-full rounded-full bg-brand-sage" style={{ width: '0%' }} />
+                </div>
+                <p className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 text-xs text-foreground/75 landing-wide:text-sm">
+                  <span>Hydration: 0ml / 0ml</span>
+                  <Link to="/meal-tracker" className="text-brand-accent font-bold hover:underline">
+                    Set Up Profile →
+                  </Link>
+                </p>
+              </>
+            ) : realPet ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 text-sm landing-wide:text-base">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-8 shrink-0 items-center landing-wide:size-10 justify-center rounded-full bg-amber-100 dark:bg-amber-500/15 text-base">
+                      {realPet.avatarEmoji || (realPet.species === 'cat' ? '🐈' : '🐕')}
+                    </span>
+                    <div>
+                      <p className="font-bold text-foreground leading-none">{realPet.name}&apos;s Plate</p>
+                      <p className="text-xs text-foreground/75 landing-wide:text-sm mt-0.5">
+                        {realPet.breed || (realPet.species === 'cat' ? 'Cat' : 'Dog')} • {realPet.weight} kg
+                      </p>
+                    </div>
+                  </div>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${calorieStatus.cls}`}>
+                    {calorieStatus.label}
+                  </span>
+                </div>
+
+                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-2 font-mono text-sm font-bold text-foreground landing-wide:mt-5 landing-wide:text-base">
+                  <span className="font-sans text-xs font-medium text-foreground/75 landing-wide:text-sm">Calories Today</span>
+                  <span>{todayCalories} / {calorieTarget} kcal</span>
+                </div>
+                <div className="mt-2 h-2.5 landing-wide:h-3 w-full rounded-full bg-brand-dark/10 overflow-hidden">
+                  <div className="h-full rounded-full bg-brand-sage transition-all duration-300" style={{ width: `${caloriePct}%` }} />
+                </div>
+                <p className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 text-xs text-foreground/75 landing-wide:text-sm">
+                  <span>Hydration: {todayWater}ml / {waterGoal}ml</span>
+                  <span className="text-brand-accent font-bold">
+                    {waterGoal > 0 && todayWater >= waterGoal * 0.5 ? 'Healthy Range ✓' : 'Log Water'}
+                  </span>
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 text-sm landing-wide:text-base">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex size-8 shrink-0 items-center landing-wide:size-10 justify-center rounded-full bg-amber-100 dark:bg-amber-500/15 text-base">
+                      🐕
+                    </span>
+                    <div>
+                      <p className="font-bold text-foreground leading-none">Bruno&apos;s Plate</p>
+                      <p className="text-xs text-foreground/75 landing-wide:text-sm mt-0.5">Golden Retriever • 12 kg</p>
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-bold text-muted-foreground">
+                    Sample Preview
+                  </span>
+                </div>
+
+                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-2 font-mono text-sm font-bold text-foreground landing-wide:mt-5 landing-wide:text-base">
+                  <span className="font-sans text-xs font-medium text-foreground/75 landing-wide:text-sm">Calories Today</span>
+                  <span>540 / 720 kcal</span>
+                </div>
+                <div className="mt-2 h-2.5 landing-wide:h-3 w-full rounded-full bg-brand-dark/10 overflow-hidden">
+                  <div className="h-full rounded-full bg-brand-sage" style={{ width: '75%' }} />
+                </div>
+                <p className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 text-xs text-foreground/75 landing-wide:text-sm">
+                  <span>Hydration: 450ml / 600ml</span>
+                  <span className="text-brand-accent font-bold">Healthy Range ✓</span>
+                </p>
+              </>
+            )}
           </div>
         </div>
       </div>

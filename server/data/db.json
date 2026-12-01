@@ -86,6 +86,24 @@
       "preferredFoods": [],
       "avoidedFoods": [],
       "createdAt": "2026-11-22T10:22:15.197Z"
+    },
+    {
+      "id": "mx405s1puuj6nap",
+      "name": "Milo",
+      "species": "dog",
+      "breed": "Aspin (Asong Pinoy)",
+      "weight": 5,
+      "age": 1,
+      "neutered": false,
+      "sex": "female",
+      "lifeStage": "adult",
+      "avatarEmoji": "🐶",
+      "dailyCalorieTarget": 421,
+      "waterGoal": 250,
+      "dietaryPreference": "any",
+      "preferredFoods": [],
+      "avoidedFoods": [],
+      "createdAt": "2026-12-01T01:12:41.533Z"
     }
   ],
   "feedings": [
