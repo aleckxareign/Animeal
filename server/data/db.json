@@ -180,6 +180,24 @@
       "preferredFoods": [],
       "avoidedFoods": [],
       "createdAt": "2026-12-01T17:39:15.652Z"
+    },
+    {
+      "id": "mx4zh5epydkjuwg",
+      "name": "Mielo",
+      "species": "dog",
+      "breed": "Aspin (Asong Pinoy)",
+      "weight": 5,
+      "age": 1,
+      "neutered": true,
+      "sex": "male",
+      "lifeStage": "adult",
+      "avatarEmoji": "🐶",
+      "dailyCalorieTarget": 374,
+      "waterGoal": 250,
+      "dietaryPreference": "any",
+      "preferredFoods": [],
+      "avoidedFoods": [],
+      "createdAt": "2026-12-01T17:41:18.625Z"
     }
   ],
   "feedings": [
