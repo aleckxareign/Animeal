@@ -1,5 +1,28 @@
 export function formatDate(date: string | Date): string {
-  return new Date(date).toLocaleDateString('en-PH', {
+  if (typeof date === 'string') {
+    const trimmed = date.trim()
+    const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+    if (ymdMatch) {
+      const localDate = new Date(
+        Number(ymdMatch[1]),
+        Number(ymdMatch[2]) - 1,
+        Number(ymdMatch[3]),
+      )
+      if (!Number.isNaN(localDate.getTime())) {
+        return localDate.toLocaleDateString('en-PH', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        })
+      }
+    }
+  }
+
+  const parsed = date instanceof Date ? date : new Date(date)
+  if (Number.isNaN(parsed.getTime())) {
+    return typeof date === 'string' && date.trim() ? date.trim() : ''
+  }
+  return parsed.toLocaleDateString('en-PH', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -7,7 +30,31 @@ export function formatDate(date: string | Date): string {
 }
 
 export function formatTime(date: string | Date): string {
-  return new Date(date).toLocaleTimeString('en-PH', {
+  if (typeof date === 'string') {
+    const trimmed = date.trim()
+    const timeOnlyMatch = /^(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?$/i.exec(
+      trimmed,
+    )
+    if (timeOnlyMatch) {
+      let hours = Number(timeOnlyMatch[1])
+      const minutes = Number(timeOnlyMatch[2])
+      const meridiem = timeOnlyMatch[3]?.toUpperCase()
+
+      if (hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59) {
+        if (meridiem === 'PM' && hours < 12) hours += 12
+        if (meridiem === 'AM' && hours === 12) hours = 0
+        const period = hours >= 12 ? 'PM' : 'AM'
+        const hour12 = hours % 12 || 12
+        return `${hour12}:${String(minutes).padStart(2, '0')} ${period}`
+      }
+    }
+  }
+
+  const parsed = date instanceof Date ? date : new Date(date)
+  if (Number.isNaN(parsed.getTime())) {
+    return typeof date === 'string' && date.trim() ? date.trim() : ''
+  }
+  return parsed.toLocaleTimeString('en-PH', {
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,

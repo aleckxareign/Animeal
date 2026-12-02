@@ -163,14 +163,40 @@ export default function ChatInput({
   const finalTranscriptRef = useRef('')
 
   const displayPet = petName?.trim() || 'alaga ko'
+  const shortPet =
+    petName && petName.trim().length <= 12 ? petName.trim() : 'my pet'
   const speciesTagalog = petSpecies === 'cat' ? 'pusa' : 'aso'
 
+  // Concise single-line placeholders that never wrap on narrow mobile screens
   const rotatingPlaceholders = [
-    `Pwede ba ang sibuyas o bawang kay ${displayPet}?`,
-    `Ilang grams ng kibble dapat kainin ni ${displayPet}?`,
-    `Safe ba ang boiled chicken at kalabasa para sa ${speciesTagalog}?`,
-    `Bakit matamlay at ayaw kumain ni ${displayPet}?`,
-    `Mag-upload ng photo ng pagkain o magtanong in Taglish...`,
+    `Ask Mealie about ${shortPet}...`,
+    `Safe or bawal ba ito sa ${speciesTagalog}?`,
+    `Daily kibble portion for ${shortPet}?`,
+    `Ask in English or Taglish...`,
+    `Attach a food label or ask a question...`,
+  ]
+
+  const quickPresets = [
+    {
+      label: petName?.trim() ? `🍲 ${shortPet}'s portion` : '🍲 Daily portion',
+      prompt: `Ilang grams at calories dapat kainin ni ${displayPet} bawat araw?`,
+    },
+    {
+      label: '🧅 Toxic foods check',
+      prompt: `Anong mga human foods ang bawal at nakakalason sa ${speciesTagalog}?`,
+    },
+    {
+      label: '🍗 Safe homemade treats',
+      prompt: `Safe ba ang boiled chicken at kalabasa para kay ${displayPet}?`,
+    },
+    {
+      label: '💧 Daily water goal',
+      prompt: `Gaano karaming tubig dapat inumin ni ${displayPet} araw-araw?`,
+    },
+    {
+      label: '🩺 When to visit vet',
+      prompt: `Anong symptoms ang kailangan nang dalhin agad sa vet?`,
+    },
   ]
 
   const clearRecordingResources = useCallback(() => {
@@ -214,13 +240,17 @@ export default function ChatInput({
     }
   }, [clearRecordingResources])
 
-  // Auto-resize textarea height as user types
+  // Auto-resize textarea height only when user types (prevents iOS WebKit multi-line placeholder inflation)
   useEffect(() => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto'
-      const newHeight = Math.min(textareaRef.current.scrollHeight, 140)
-      textareaRef.current.style.height = `${newHeight}px`
+    const el = textareaRef.current
+    if (!el) return
+    if (!text) {
+      el.style.height = '38px'
+      return
     }
+    el.style.height = 'auto'
+    const newHeight = Math.max(38, Math.min(el.scrollHeight, 132))
+    el.style.height = `${newHeight}px`
   }, [text])
 
   const startMediaRecorderFallback = useCallback(async () => {
@@ -478,8 +508,28 @@ export default function ChatInput({
     voiceState !== 'transcribing'
 
   return (
-    <div className="w-full">
-      <div className="rounded-3xl border border-border/80 bg-card px-3 py-2 shadow-md shadow-black/5 dark:shadow-black/25 transition-all focus-within:border-brand-sage focus-within:ring-2 focus-within:ring-brand-sage/20">
+    <div className="w-full min-w-0">
+      {/* Horizontally scrollable quick-tap preset chips */}
+      {!text.trim() && !attachment && voiceState === 'idle' && !disabled && (
+        <div
+          role="region"
+          aria-label="Suggested questions"
+          className="mb-2 -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {quickPresets.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={() => onSendMessage(preset.prompt)}
+              className="shrink-0 whitespace-nowrap rounded-full border border-border/80 bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground/85 shadow-2xs transition-all hover:border-brand-sage/60 hover:bg-brand-sage/10 hover:text-brand-accent active:scale-95 cursor-pointer"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="rounded-3xl border border-border/80 bg-card px-2.5 sm:px-3 py-1.5 sm:py-2 shadow-md shadow-black/5 dark:shadow-black/25 transition-all focus-within:border-brand-sage focus-within:ring-2 focus-within:ring-brand-sage/20">
         {/* Voice Active Status Bar */}
         {voiceState !== 'idle' && (
           <div className="mb-2 flex items-center justify-between gap-2 rounded-2xl border border-brand-sage/25 bg-brand-sage/10 px-3 py-2 text-xs">
@@ -593,7 +643,7 @@ export default function ChatInput({
             className="hidden"
           />
 
-          {/* Textarea with rotating Taglish placeholder */}
+          {/* Textarea with single-line compact placeholder */}
           <textarea
             ref={textareaRef}
             rows={1}
@@ -608,7 +658,8 @@ export default function ChatInput({
                   ? 'Recording voice...'
                   : rotatingPlaceholders[placeholderIndex]
             }
-            className="max-h-36 min-h-[38px] min-w-0 flex-1 resize-none bg-transparent py-2 px-1 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
+            style={{ height: text ? undefined : '38px' }}
+            className="max-h-33 min-h-[38px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-2 px-1 text-base sm:text-sm leading-5 text-foreground placeholder:truncate placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
           />
 
           {/* Send Button */}
@@ -629,7 +680,10 @@ export default function ChatInput({
         </div>
       </div>
 
-      <p className="mt-1.5 text-center text-[11px] text-muted-foreground/80">
+      <p className="mt-1.5 truncate px-2 text-center text-[11px] text-muted-foreground/80 sm:hidden">
+        English &amp; Taglish • Pet nutrition, portions &amp; food safety
+      </p>
+      <p className="mt-1.5 hidden text-center text-[11px] text-muted-foreground/80 sm:block">
         Enter to send • Shift+Enter for new line • English &amp; Taglish 🇵🇭
       </p>
     </div>

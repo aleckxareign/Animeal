@@ -24,10 +24,12 @@ import {
   CARE_MEMBER_TYPES,
   MEMBER_TYPE_META,
   ROLE_META,
+  getAssignableNetworkMembers,
   normalizeInvitationCode,
   scopeDataToNetwork,
   validateInvitationCode,
 } from '../src/utils/care-network.ts'
+import { formatDate, formatTime } from '../src/utils/formatters.ts'
 import type { ActivityTickerItem, CareNetwork, Pet } from '../src/types/index.ts'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -140,7 +142,11 @@ async function runSuite(): Promise<void> {
     assert.equal(ROLE_META.member.canEditPets, false)
     assert.equal(ROLE_META.viewer.canLogCare, false)
     assert.equal(ROLE_META.viewer.canEditPets, false)
-    pass('Code normalization, format validation, 6 member types, and 4 role permission matrices verified')
+    assert.equal(formatTime('08:00'), '8:00 AM')
+    assert.equal(formatTime('19:30'), '7:30 PM')
+    assert.equal(formatTime('00:05'), '12:05 AM')
+    assert.ok(!formatDate('2026-12-02').includes('Invalid'))
+    pass('Code normalization, time/date formatters, 6 member types, and 4 role permission matrices verified')
 
     // Start isolated Express server
     serverProc = spawn(process.execPath, ['server/index.js'], {
@@ -468,6 +474,17 @@ async function runSuite(): Promise<void> {
       ['act-2'],
     )
     pass('Flow C: Multi-network switching strictly isolates members, connected pets, and activity feed with zero leakage')
+
+    const assignableNet1 = getAssignableNetworkMembers({
+      petId: 'pet-dogu-1',
+      careNetworks: ownerBundle.data.networks,
+      activeNetwork: network1,
+      currentUser: { id: USER_A.id, fullName: USER_A.name, email: USER_A.email },
+    })
+    assert.equal(assignableNet1.length, 3) // Owner + User B + User C (excludes read-only viewer Vet)
+    assert.equal(assignableNet1[0].isCurrentUser, true)
+    assert.ok(!assignableNet1.some((m) => m.name === USER_VET.name))
+    pass('Care Schedule assignable members include active care members and exclude read-only viewers')
 
     console.log(`\n🎉 All ${passed} Care Network verification checks passed!\n`)
   } finally {

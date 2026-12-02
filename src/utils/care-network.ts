@@ -3,6 +3,7 @@ import type {
   CareMemberType,
   CareNetwork,
   CareNetworkRole,
+  HouseholdMember,
   Pet,
 } from '../types'
 
@@ -297,4 +298,129 @@ export async function shareNetworkInvitation(params: {
   }
 
   params.addToast(`Share code: ${params.inviteCode}`, 'info')
+}
+
+export interface AssignableCareMember {
+  id: string
+  name: string
+  avatarUrl?: string
+  color: string
+  roleLabel: string
+  isCurrentUser: boolean
+}
+
+/**
+ * Resolves active Care Network members who can be assigned care tasks or mark tasks completed
+ * for a given pet (excluding read-only 'viewer' accounts), always including the signed-in user.
+ */
+export function getAssignableNetworkMembers(params: {
+  petId?: string | null
+  careNetworks: CareNetwork[]
+  activeNetwork: CareNetwork | null
+  household?: HouseholdMember[]
+  currentUser?: {
+    id?: string
+    fullName?: string
+    email?: string
+    avatarUrl?: string
+  } | null
+}): AssignableCareMember[] {
+  const { petId, careNetworks, activeNetwork, household = [], currentUser } = params
+  const result: AssignableCareMember[] = []
+  const seenNames = new Set<string>()
+  const seenUserIds = new Set<string>()
+
+  const currentUserId = currentUser?.id || ''
+  const currentEmail = (currentUser?.email || '').trim().toLowerCase()
+  const currentFullName = (currentUser?.fullName || '').trim()
+
+  const pushCandidate = (candidate: AssignableCareMember, userId?: string) => {
+    const cleanName = candidate.name.trim()
+    if (!cleanName) return
+    const nameKey = cleanName.toLowerCase()
+    if (seenNames.has(nameKey)) return
+    if (userId && seenUserIds.has(userId)) return
+    seenNames.add(nameKey)
+    if (userId) seenUserIds.add(userId)
+    result.push({ ...candidate, name: cleanName })
+  }
+
+  // Prioritize activeNetwork first, then other networks connected to petId
+  const orderedNetworks: CareNetwork[] = []
+  if (activeNetwork) {
+    if (!petId || petId === 'all' || activeNetwork.petIds.includes(petId) || activeNetwork.petIds.length === 0) {
+      orderedNetworks.push(activeNetwork)
+    }
+  }
+  for (const net of careNetworks) {
+    if (orderedNetworks.some((n) => n.id === net.id)) continue
+    if (!petId || petId === 'all' || net.petIds.includes(petId)) {
+      orderedNetworks.push(net)
+    }
+  }
+  if (orderedNetworks.length === 0 && activeNetwork) {
+    orderedNetworks.push(activeNetwork)
+  }
+
+  for (const net of orderedNetworks) {
+    for (const m of net.members) {
+      if (m.status !== 'active') continue
+      if (!ROLE_META[m.role]?.canLogCare) continue
+
+      const isSelf =
+        Boolean(currentUserId && m.userId === currentUserId) ||
+        Boolean(currentEmail && m.email?.toLowerCase() === currentEmail) ||
+        Boolean(currentFullName && m.name.trim().toLowerCase() === currentFullName.toLowerCase())
+
+      const typeLabel = MEMBER_TYPE_META[m.memberType]?.shortLabel || 'Member'
+      const roleLabel = m.isOwner ? 'Owner' : typeLabel
+
+      pushCandidate(
+        {
+          id: m.id,
+          name: isSelf && currentFullName ? currentFullName : m.name,
+          avatarUrl: (isSelf && currentUser?.avatarUrl) || m.avatarUrl,
+          color: m.color || '#44632f',
+          roleLabel,
+          isCurrentUser: isSelf,
+        },
+        m.userId,
+      )
+    }
+  }
+
+  // Ensure signed-in user is always selectable even before creating a Care Network
+  if (currentFullName) {
+    pushCandidate(
+      {
+        id: currentUserId || 'current-user',
+        name: currentFullName,
+        avatarUrl: currentUser?.avatarUrl,
+        color: '#44632f',
+        roleLabel: 'Account Owner',
+        isCurrentUser: true,
+      },
+      currentUserId || undefined,
+    )
+  }
+
+  // Merge any remaining active household members
+  for (const hm of household) {
+    if (hm.status && hm.status !== 'active') continue
+    const isSelf = Boolean(
+      currentFullName && hm.name.trim().toLowerCase() === currentFullName.toLowerCase(),
+    )
+    pushCandidate({
+      id: hm.id,
+      name: hm.name,
+      avatarUrl: hm.avatarUrl,
+      color: hm.color || '#44632f',
+      roleLabel: hm.isOwner ? 'Owner' : 'Member',
+      isCurrentUser: isSelf,
+    })
+  }
+
+  // Sort current user first so defaults feel natural
+  result.sort((a, b) => Number(b.isCurrentUser) - Number(a.isCurrentUser))
+  return result
 }

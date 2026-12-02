@@ -1,14 +1,21 @@
-import { useState } from 'react'
+import { useState, useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import {
   X,
   Calendar,
   Clock,
   FileText,
   Tag,
+  Users,
+  Check,
+  UserPlus,
 } from 'lucide-react'
 import type { TaskType, TaskFrequency } from '../../types'
 import { useApp } from '../../context/AppContext'
+import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
+import { getAssignableNetworkMembers } from '../../utils/care-network'
+import PetAvatar from '../meal-tracker/PetAvatar'
 import { TASK_TYPE_CONFIGS } from './taskConfigs'
 export { TASK_TYPE_CONFIGS }
 
@@ -30,28 +37,66 @@ export default function AddTaskModal({
   petId,
   petName,
 }: AddTaskModalProps) {
-  const { addTask } = useApp()
+  const {
+    pets,
+    addTask,
+    careNetworks,
+    activeNetwork,
+    household,
+    canManageSchedules,
+  } = useApp()
+  const { user } = useAuth()
   const { addToast } = useToast()
 
   const todayStr = new Date().toISOString().split('T')[0]
   const defaultTimeStr = '08:00'
 
+  const [selectedPetIdOverride, setSelectedPetIdOverride] = useState<string | null>(null)
   const [type, setType] = useState<TaskType>('feeding')
   const [title, setTitle] = useState<string>(TASK_TYPE_CONFIGS.feeding.defaultTitle)
   const [dueDate, setDueDate] = useState<string>(todayStr)
   const [time, setTime] = useState<string>(defaultTimeStr)
   const [frequency, setFrequency] = useState<TaskFrequency>('daily')
+  const [assignedTo, setAssignedTo] = useState<string>('')
   const [notes, setNotes] = useState<string>('')
   const [error, setError] = useState<string>('')
+
+  const manageablePets = useMemo(
+    () => pets.filter((p) => canManageSchedules(p)),
+    [pets, canManageSchedules],
+  )
+
+  const targetPet =
+    manageablePets.find((p) => p.id === (selectedPetIdOverride || petId)) ||
+    manageablePets[0] ||
+    pets.find((p) => p.id === petId) ||
+    null
+
+  const effectivePetId = targetPet?.id || petId
+  const effectivePetName = targetPet?.name || petName
+
+  const networkMembers = useMemo(
+    () =>
+      getAssignableNetworkMembers({
+        petId: effectivePetId,
+        careNetworks,
+        activeNetwork,
+        household,
+        currentUser: user,
+      }),
+    [effectivePetId, careNetworks, activeNetwork, household, user],
+  )
 
   if (!isOpen) return null
 
   const resetForm = () => {
+    setSelectedPetIdOverride(null)
     setType('feeding')
     setTitle(TASK_TYPE_CONFIGS.feeding.defaultTitle)
     setDueDate(new Date().toISOString().split('T')[0])
     setTime('08:00')
     setFrequency('daily')
+    setAssignedTo('')
     setNotes('')
     setError('')
   }
@@ -80,17 +125,25 @@ export default function AddTaskModal({
       return
     }
 
+    const cleanAssignee = assignedTo.trim() || undefined
+
     addTask({
-      petId,
+      petId: effectivePetId,
       type,
       title: title.trim(),
       notes: notes.trim() || undefined,
       frequency,
       time: time || '08:00',
       dueDate,
+      assignedTo: cleanAssignee,
     })
 
-    addToast(`Task "${title.trim()}" scheduled for ${petName}!`, 'success')
+    addToast(
+      cleanAssignee
+        ? `Task "${title.trim()}" scheduled for ${effectivePetName} (assigned to ${cleanAssignee})!`
+        : `Task "${title.trim()}" scheduled for ${effectivePetName}!`,
+      'success',
+    )
     resetForm()
     onClose()
   }
@@ -116,7 +169,9 @@ export default function AddTaskModal({
               <h3 id="add-task-title" className="font-semibold text-foreground">
                 Schedule Care Task
               </h3>
-              <p className="text-xs text-muted-foreground">For {petName} & family reminders</p>
+              <p className="text-xs text-muted-foreground">
+                For {effectivePetName} &amp; Care Network reminders
+              </p>
             </div>
           </div>
           <button
@@ -134,6 +189,41 @@ export default function AddTaskModal({
           {error && (
             <div className="p-3 text-xs font-medium text-destructive bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-400/30 rounded-lg">
               {error}
+            </div>
+          )}
+
+          {/* Pet Selector (when user manages 2+ pets) */}
+          {manageablePets.length > 1 && (
+            <div>
+              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
+                Select Pet
+              </label>
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {manageablePets.map((p) => {
+                  const isSelected = p.id === effectivePetId
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSelectedPetIdOverride(p.id)}
+                      className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold shrink-0 transition cursor-pointer ${
+                        isSelected
+                          ? 'bg-brand-sage/10 border-brand-sage text-foreground ring-2 ring-brand-sage/20'
+                          : 'bg-background border-border text-muted-foreground hover:bg-muted'
+                      }`}
+                    >
+                      <PetAvatar
+                        avatarUrl={p.avatarUrl}
+                        avatarEmoji={p.avatarEmoji}
+                        species={p.species}
+                        name={p.name}
+                        size="xs"
+                      />
+                      <span>{p.name}</span>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           )}
 
@@ -250,6 +340,99 @@ export default function AddTaskModal({
                   {freq.label}
                 </button>
               ))}
+            </div>
+          </div>
+
+          {/* Assign to Network Member */}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-muted-foreground" />
+                Assign to Network Member
+              </label>
+              <Link
+                to="/care-network"
+                onClick={handleClose}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-accent hover:underline"
+              >
+                <UserPlus className="w-3 h-3" />
+                <span>Manage Members</span>
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setAssignedTo('')}
+                className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer ${
+                  assignedTo === ''
+                    ? 'bg-brand-sage/10 border-brand-sage ring-2 ring-brand-sage/20 text-foreground'
+                    : 'bg-background border-border text-muted-foreground hover:bg-muted'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-brand-sage/15 text-brand-accent">
+                    <Users className="size-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-bold text-foreground">
+                      Anyone in Network
+                    </p>
+                    <p className="truncate text-[10px] text-muted-foreground">
+                      Open to all members
+                    </p>
+                  </div>
+                </div>
+                {assignedTo === '' && (
+                  <Check className="size-3.5 shrink-0 text-brand-accent" />
+                )}
+              </button>
+
+              {networkMembers.map((member) => {
+                const isSelected =
+                  assignedTo.trim().toLowerCase() === member.name.toLowerCase()
+                return (
+                  <button
+                    key={member.id}
+                    type="button"
+                    onClick={() => setAssignedTo(member.name)}
+                    className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-brand-sage/10 border-brand-sage ring-2 ring-brand-sage/20 text-foreground'
+                        : 'bg-background border-border text-muted-foreground hover:bg-muted'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {member.avatarUrl ? (
+                        <img
+                          src={member.avatarUrl}
+                          alt={member.name}
+                          className="size-7 shrink-0 rounded-full object-cover border border-border"
+                        />
+                      ) : (
+                        <span
+                          className="flex size-7 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
+                          style={{ backgroundColor: member.color }}
+                        >
+                          {member.name.charAt(0).toUpperCase()}
+                        </span>
+                      )}
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-foreground">
+                          {member.name}
+                          {member.isCurrentUser ? ' (You)' : ''}
+                        </p>
+                        <p className="truncate text-[10px] text-muted-foreground">
+                          {member.roleLabel}
+                        </p>
+                      </div>
+                    </div>
+                    {isSelected && (
+                      <Check className="size-3.5 shrink-0 text-brand-accent" />
+                    )}
+                  </button>
+                )
+              })}
             </div>
           </div>
 

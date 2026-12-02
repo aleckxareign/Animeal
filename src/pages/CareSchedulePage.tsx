@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useState, useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Calendar,
   Clock,
@@ -6,6 +7,8 @@ import {
   CheckCircle2,
   Trash2,
   User,
+  Users,
+  UserPlus,
   Bell,
   Repeat,
   CalendarDays,
@@ -13,9 +16,11 @@ import {
   BellOff,
 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
+import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
 import type { ScheduleTask, TaskType } from '../types'
 import { formatDate, formatTime, isToday } from '../utils/formatters'
+import { getAssignableNetworkMembers } from '../utils/care-network'
 import AddTaskModal, { TASK_TYPE_CONFIGS } from '../components/pet-wellness/AddTaskModal'
 import PetAvatar from '../components/meal-tracker/PetAvatar'
 
@@ -32,17 +37,46 @@ export default function CareSchedulePage() {
     snoozeTask,
     removeTask,
     household,
+    careNetworks,
+    activeNetwork,
     canManageSchedules,
     canLogCareForPet,
   } = useApp()
+  const { user } = useAuth()
   const { addToast } = useToast()
 
   const [selectedPetId, setSelectedPetId] = useState<string>(activePet?.id || pets[0]?.id || 'all')
   const [selectedCategory, setSelectedCategory] = useState<TaskType | 'all'>('all')
+  const [selectedAssignee, setSelectedAssignee] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('all')
   const [viewMode, setViewMode] = useState<ViewMode>('daily')
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
-  const [activeCompleter, setActiveCompleter] = useState<string>(household[0]?.name || 'Me')
+  const [selectedCompleterOverride, setSelectedCompleterOverride] = useState<string | null>(null)
+  const [perTaskCompleters, setPerTaskCompleters] = useState<Record<string, string>>({})
+
+  const networkMembers = useMemo(
+    () =>
+      getAssignableNetworkMembers({
+        petId: selectedPetId,
+        careNetworks,
+        activeNetwork,
+        household,
+        currentUser: user,
+      }),
+    [selectedPetId, careNetworks, activeNetwork, household, user],
+  )
+
+  const defaultCompleterName =
+    networkMembers.find((m) => m.isCurrentUser)?.name ||
+    user?.fullName ||
+    networkMembers[0]?.name ||
+    'Me'
+
+  const activeCompleter =
+    selectedCompleterOverride &&
+    networkMembers.some((m) => m.name === selectedCompleterOverride)
+      ? selectedCompleterOverride
+      : defaultCompleterName
 
   const [hasNotificationPermission, setHasNotificationPermission] = useState(() => {
     return (
@@ -73,6 +107,13 @@ export default function CareSchedulePage() {
   const filteredTasks = tasks.filter((t) => {
     if (selectedPetId !== 'all' && t.petId !== selectedPetId) return false
     if (selectedCategory !== 'all' && t.type !== selectedCategory) return false
+    if (selectedAssignee !== 'all') {
+      if (selectedAssignee === '__unassigned__') {
+        if (t.assignedTo) return false
+      } else if ((t.assignedTo || '').toLowerCase() !== selectedAssignee.toLowerCase()) {
+        return false
+      }
+    }
 
     if (statusFilter === 'pending' && t.completed) return false
     if (statusFilter === 'completed' && !t.completed) return false
@@ -92,14 +133,27 @@ export default function CareSchedulePage() {
 
   const currentPet = pets.find((p) => p.id === selectedPetId) || activePet || pets[0]
 
-  const handleToggleComplete = (task: ScheduleTask) => {
+  const handleToggleComplete = (task: ScheduleTask, completerOverride?: string) => {
     if (task.completed) {
       updateTask(task.id, { completed: false, completedBy: undefined, completedAt: undefined })
       addToast(`"${task.title}" marked as pending.`, 'info')
     } else {
-      completeTask(task.id, activeCompleter)
-      addToast(`"${task.title}" completed by ${activeCompleter}! 🐾`, 'success')
+      const chosenCompleter =
+        completerOverride || perTaskCompleters[task.id] || activeCompleter
+      completeTask(task.id, chosenCompleter)
+      addToast(`"${task.title}" completed by ${chosenCompleter}! 🐾`, 'success')
     }
+  }
+
+  const handleAssignTask = (task: ScheduleTask, nextAssignee: string) => {
+    const clean = nextAssignee.trim() || undefined
+    updateTask(task.id, { assignedTo: clean })
+    addToast(
+      clean
+        ? `"${task.title}" assigned to ${clean}.`
+        : `"${task.title}" opened to all Network Members.`,
+      'info',
+    )
   }
 
   const handleSnoozeHours = (taskId: string, hoursAhead: number) => {
@@ -194,24 +248,39 @@ export default function CareSchedulePage() {
           </div>
 
           <div className="rounded-2xl border border-border/80 bg-card p-5 shadow-2xs">
-            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              Active Completer
-            </p>
-            <div className="flex items-center gap-2 mt-2">
-              <User className="size-4 text-brand-accent" />
-              <select
-                value={activeCompleter}
-                onChange={(e) => setActiveCompleter(e.target.value)}
-                className="bg-background border border-border rounded-lg px-2.5 py-1 text-xs font-bold text-foreground"
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Completing As (Default)
+              </p>
+              <Link
+                to="/care-network"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-accent hover:underline"
               >
-                {household.map((m) => (
+                <UserPlus className="size-3" />
+                <span>Members ({networkMembers.length})</span>
+              </Link>
+            </div>
+            <div className="flex items-center gap-2 mt-2">
+              <Users className="size-4 shrink-0 text-brand-accent" />
+              <select
+                aria-label="Default Network Member completing tasks"
+                value={activeCompleter}
+                onChange={(e) => setSelectedCompleterOverride(e.target.value)}
+                className="min-w-0 flex-1 bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs font-bold text-foreground"
+              >
+                {networkMembers.map((m) => (
                   <option key={m.id} value={m.name}>
-                    {m.name} {m.isOwner ? '(You)' : ''}
+                    {m.name}
+                    {m.isCurrentUser ? ' (You)' : ` · ${m.roleLabel}`}
                   </option>
                 ))}
               </select>
             </div>
-            <p className="text-[11px] text-muted-foreground mt-1">Attributed on check-off</p>
+            <p className="text-[11px] text-muted-foreground mt-1">
+              {activeNetwork
+                ? `Active Network: ${activeNetwork.name}`
+                : 'Default member recorded when marking tasks done'}
+            </p>
           </div>
         </div>
 
@@ -318,24 +387,47 @@ export default function CareSchedulePage() {
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-muted-foreground">Category:</span>
-              <select
-                value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value as TaskType | 'all')}
-                className="px-3 py-1.5 rounded-xl border border-border bg-background text-xs font-bold text-foreground"
-              >
-                <option value="all">All Categories</option>
-                <option value="feeding">Feeding</option>
-                <option value="water">Water Refresh</option>
-                <option value="medication">Medication</option>
-                <option value="grooming">Grooming</option>
-                <option value="exercise">Exercise &amp; Walk</option>
-                <option value="weight-check">Weight Check</option>
-                <option value="vaccination">Vaccination</option>
-                <option value="vet-appointment">Veterinary Visit</option>
-                <option value="deworming">Deworming</option>
-              </select>
+            <div className="flex flex-wrap items-center gap-2">
+              {networkMembers.length > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-semibold text-muted-foreground">Assigned:</span>
+                  <select
+                    aria-label="Filter tasks by assigned Network Member"
+                    value={selectedAssignee}
+                    onChange={(e) => setSelectedAssignee(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-xl border border-border bg-background text-xs font-bold text-foreground"
+                  >
+                    <option value="all">All Members</option>
+                    {networkMembers.map((m) => (
+                      <option key={m.id} value={m.name}>
+                        {m.name}
+                        {m.isCurrentUser ? ' (You)' : ''}
+                      </option>
+                    ))}
+                    <option value="__unassigned__">Anyone in Network</option>
+                  </select>
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-muted-foreground">Category:</span>
+                <select
+                  value={selectedCategory}
+                  onChange={(e) => setSelectedCategory(e.target.value as TaskType | 'all')}
+                  className="px-3 py-1.5 rounded-xl border border-border bg-background text-xs font-bold text-foreground"
+                >
+                  <option value="all">All Categories</option>
+                  <option value="feeding">Feeding</option>
+                  <option value="water">Water Refresh</option>
+                  <option value="medication">Medication</option>
+                  <option value="grooming">Grooming</option>
+                  <option value="exercise">Exercise &amp; Walk</option>
+                  <option value="weight-check">Weight Check</option>
+                  <option value="vaccination">Vaccination</option>
+                  <option value="vet-appointment">Veterinary Visit</option>
+                  <option value="deworming">Deworming</option>
+                </select>
+              </div>
             </div>
           </div>
         </div>
@@ -369,6 +461,29 @@ export default function CareSchedulePage() {
               const cfg = TASK_TYPE_CONFIGS[task.type] || TASK_TYPE_CONFIGS.feeding
               const Icon = cfg.icon
               const associatedPet = pets.find((p) => p.id === task.petId)
+              const petMembers = getAssignableNetworkMembers({
+                petId: task.petId,
+                careNetworks,
+                activeNetwork,
+                household,
+                currentUser: user,
+              })
+              const cardCompleter =
+                perTaskCompleters[task.id] &&
+                petMembers.some((m) => m.name === perTaskCompleters[task.id])
+                  ? perTaskCompleters[task.id]
+                  : petMembers.some((m) => m.name === activeCompleter)
+                    ? activeCompleter
+                    : petMembers[0]?.name || activeCompleter
+              const selectedCompleterMeta = petMembers.find(
+                (m) => m.name.toLowerCase() === cardCompleter.toLowerCase(),
+              )
+              const assignedMemberMeta = task.assignedTo
+                ? petMembers.find(
+                    (m) => m.name.toLowerCase() === task.assignedTo!.toLowerCase(),
+                  )
+                : undefined
+              const canManageCard = canManageSchedules(associatedPet)
 
               return (
                 <div
@@ -463,14 +578,52 @@ export default function CareSchedulePage() {
                         </div>
                       )}
 
-                      {task.assignedTo && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <User className="size-3" />
-                          <span>
-                            Assigned to: <strong className="text-foreground">{task.assignedTo}</strong>
+                      {/* Assigned Network Member (editable by Owners/Admins, readable by all) */}
+                      <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+                        <span className="flex items-center gap-1.5 text-muted-foreground shrink-0">
+                          <User className="size-3 text-brand-accent" />
+                          <span>Assigned to:</span>
+                        </span>
+
+                        {canManageCard && !task.completed ? (
+                          <select
+                            aria-label={`Assign ${task.title} to a Network Member`}
+                            value={task.assignedTo || ''}
+                            onChange={(e) => handleAssignTask(task, e.target.value)}
+                            className="min-w-0 max-w-[11.5rem] truncate rounded-lg border border-border bg-background px-2 py-1 text-[11px] font-bold text-foreground cursor-pointer focus:border-brand-sage focus:outline-none"
+                          >
+                            <option value="">Anyone in Network</option>
+                            {petMembers.map((m) => (
+                              <option key={m.id} value={m.name}>
+                                {m.name}
+                                {m.isCurrentUser ? ' (You)' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="inline-flex min-w-0 items-center gap-1.5 font-bold text-foreground truncate">
+                            {assignedMemberMeta && (
+                              assignedMemberMeta.avatarUrl ? (
+                                <img
+                                  src={assignedMemberMeta.avatarUrl}
+                                  alt={assignedMemberMeta.name}
+                                  className="size-4 shrink-0 rounded-full object-cover"
+                                />
+                              ) : (
+                                <span
+                                  className="flex size-4 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white"
+                                  style={{ backgroundColor: assignedMemberMeta.color }}
+                                >
+                                  {assignedMemberMeta.name.charAt(0).toUpperCase()}
+                                </span>
+                              )
+                            )}
+                            <span className="truncate">
+                              {task.assignedTo || 'Anyone in Network'}
+                            </span>
                           </span>
-                        </div>
-                      )}
+                        )}
+                      </div>
 
                       {task.completed && task.completedBy && (
                         <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/40 p-2 text-[11px] text-emerald-800 dark:text-emerald-300 font-medium flex items-center gap-1.5">
@@ -485,10 +638,55 @@ export default function CareSchedulePage() {
 
                   {/* Completion & Snooze Action Buttons */}
                   {canLogCareForPet(associatedPet) ? (
-                    <div className="mt-4 pt-3 border-t border-border space-y-2">
+                    <div className="mt-4 pt-3 border-t border-border space-y-2.5">
+                      {!task.completed && (
+                        <div className="flex items-center justify-between gap-2 rounded-xl bg-background/70 border border-border/70 px-2.5 py-1.5 text-[11px]">
+                          <span className="text-muted-foreground font-semibold shrink-0">
+                            Completing as:
+                          </span>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            {selectedCompleterMeta?.avatarUrl ? (
+                              <img
+                                src={selectedCompleterMeta.avatarUrl}
+                                alt={selectedCompleterMeta.name}
+                                className="size-4 shrink-0 rounded-full object-cover"
+                              />
+                            ) : (
+                              <span
+                                className="flex size-4 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white"
+                                style={{
+                                  backgroundColor:
+                                    selectedCompleterMeta?.color || '#44632f',
+                                }}
+                              >
+                                {cardCompleter.charAt(0).toUpperCase()}
+                              </span>
+                            )}
+                            <select
+                              aria-label={`Choose Network Member marking ${task.title} completed`}
+                              value={cardCompleter}
+                              onChange={(e) =>
+                                setPerTaskCompleters((prev) => ({
+                                  ...prev,
+                                  [task.id]: e.target.value,
+                                }))
+                              }
+                              className="min-w-0 max-w-[10.5rem] truncate bg-transparent font-bold text-foreground focus:outline-none cursor-pointer"
+                            >
+                              {petMembers.map((m) => (
+                                <option key={m.id} value={m.name}>
+                                  {m.name}
+                                  {m.isCurrentUser ? ' (You)' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => handleToggleComplete(task)}
+                        onClick={() => handleToggleComplete(task, cardCompleter)}
                         className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer ${
                           task.completed
                             ? 'border border-border bg-card text-muted-foreground hover:bg-muted'

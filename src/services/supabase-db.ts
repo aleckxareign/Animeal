@@ -926,6 +926,9 @@ export const supabaseDb = {
       if (updates.completed !== undefined) {
         payload.completed = updates.completed
         payload.completed_at = updates.completed ? new Date().toISOString() : null
+        if (!updates.completed && updates.completedBy === undefined) {
+          payload.completed_by = null
+        }
       }
       if (updates.completedBy !== undefined) payload.completed_by = updates.completedBy
       if (updates.snoozedUntil !== undefined) payload.snoozed_until = updates.snoozedUntil
