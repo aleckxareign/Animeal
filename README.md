@@ -1,7 +1,13 @@
-# Animeal 🐾
+<p align="center">
+  <img src="public/Logo-Animeal.png" alt="AniMeal Logo" width="180" />
+</p>
 
-> **Better meals. Happier tails.**  
-> An AI-powered, data-driven pet nutrition and wellness platform designed specifically for Filipino pet parents.
+<h1 align="center">Animeal 🐾</h1>
+
+<p align="center">
+  <strong>Better meals. Happier tails.</strong><br />
+  An AI-powered, data-driven pet nutrition and wellness platform designed specifically for Filipino pet parents.
+</p>
 
 ---
 
@@ -119,10 +125,13 @@ npm run dev
 ```
 *Starts the Vite dev server on `http://localhost:5173` (with hot reloading and `/api` proxying to port 3001).*
 
-#### Option B: Single-Command Shortcut
+#### Option B: Single-Command Startup (Recommended)
 ```bash
-npm run server & npm run dev
+npm run dev:all
+# or shorthand:
+npm run all
 ```
+*Runs both the Express API (`node --watch server/index.js` on port `3001`) and the Vite frontend (`http://localhost:5173`) concurrently.*
 
 Open your browser and navigate to **`http://localhost:5173`**.
 
@@ -132,6 +141,7 @@ Open your browser and navigate to **`http://localhost:5173`**.
 
 | Script | Purpose |
 |---|---|
+| `npm run dev:all` / `npm run all` | Starts Express backend (watch mode) and Vite dev server concurrently |
 | `npm run dev` | Starts Vite local development server with HMR (`http://localhost:5173`) |
 | `npm run server` | Starts Express backend server on port 3001 |
 | `npm run build` | Runs TypeScript check (`tsc -b`) and produces optimized production build in `dist/` |
@@ -145,35 +155,39 @@ Open your browser and navigate to **`http://localhost:5173`**.
 
 ```
 Animeal/
-├── api/                    # Vercel serverless entrypoint
-├── public/                 # Static public assets (logos, images, favicon)
+├── api/
+│   └── ai/                 # Vercel serverless routes (chat, scan, analyze-text, transcribe)
+├── public/                 # Static public assets (Logo-Animeal.png, images, favicon)
 ├── server/
-│   └── index.js            # Express API server (Gemini proxy, security, rate limiters)
+│   ├── index.js            # Express API server (security headers, CORS, rate limiters, routes)
+│   └── gemini-proxy.js     # Shared server-side Gemini AI handlers (chat, vision, OCR text, voice)
 ├── src/
 │   ├── assets/             # Bundled fonts and media
 │   ├── components/
-│   │   ├── ask-mealie/     # Mealie AI chat UI & fallback knowledge base
+│   │   ├── ask-mealie/     # Mealie AI chat UI, voice input, & offline knowledge base
 │   │   ├── food-library/   # Food comparison table and detail modals
-│   │   ├── food-scanner/   # Packaging camera/upload scanner & nutrition cards
-│   │   ├── home/           # Landing page sections (Hero, ToolShowcase, NearbyVets)
+│   │   ├── food-scanner/   # Packaging camera/upload scanner & nutrition verdict cards
+│   │   ├── home/           # Landing page sections (Hero, showcases, VetMap, NearbyVets)
 │   │   ├── layout/         # Shell layout, Navbar, Footer, FloatingMealieBubble
-│   │   ├── meal-tracker/   # Calorie rings, meal logger modal, feeding timeline
+│   │   ├── meal-tracker/   # Calorie rings, meal logger modal, pet avatars, feeding timeline
 │   │   ├── onboarding/     # New user interactive tour coachmarks
-│   │   ├── pet-wellness/   # Water tracker, weight progression, household sync
+│   │   ├── pet-wellness/   # Water tracker and weight progression charts
 │   │   ├── profile/        # Profile settings and help center modals
 │   │   └── ui/             # Reusable UI primitives (buttons, badges, modals)
-│   ├── context/            # Global AppContext and AuthContext
-│   ├── data/               # Default fallback catalog (vets, foods, KB)
+│   ├── context/            # Global AppContext, AuthContext, ThemeContext, ToastContext
+│   ├── data/               # Default fallback catalog (vets, foods, breeds, avatars, KB)
 │   ├── lib/                # Supabase client singleton
 │   ├── pages/              # Application views / routes
 │   ├── routes/             # AppRoutes and ProtectedRoute guards
-│   ├── services/           # API services (supabase-db, gemini, vet-proximity)
-│   └── types/              # Centralized TypeScript definitions
+│   ├── services/           # API client, local OCR (tesseract.js), Supabase & vet proximity services
+│   ├── types/              # Centralized TypeScript definitions
+│   └── utils/              # Calorie/DMB calculators, deterministic OCR parser, formatters
 ├── supabase/
-│   ├── README.md           # Database documentation
-│   ├── schema.sql          # Full PostgreSQL schema, RLS policies, and storage
+│   ├── schema.sql          # Full PostgreSQL schema, RLS policies, and storage buckets
 │   └── seed.sql            # Seed dataset for Philippine pet foods and clinics
+├── tests/                  # Mealie AI, local assistant, and food scanner validation tests
 ├── .env.example            # Environment variable template
+├── vercel.json             # Vercel SPA routing and serverless API configuration
 └── vite.config.ts          # Vite configuration with `/api` proxy
 ```
 
@@ -191,6 +205,14 @@ Animeal/
 ## Medical Disclaimer
 
 Animeal and Mealie AI provide evidence-grounded nutritional metrics and daily wellness suggestions for informational and educational purposes. They do not replace professional veterinary diagnostics, clinical examinations, or prescription dietary plans. For medical emergencies or suspected toxic ingestion, visit a licensed veterinary clinic immediately.
+
+---
+
+## Team & Collaborators
+
+- **[@aleckxareign](https://github.com/aleckxareign)**
+- **[@pol-xy](https://github.com/pol-xy)**
+- **[@hannsuwee](https://github.com/hannsuwee)**
 
 ---
 
