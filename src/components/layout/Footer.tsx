@@ -6,7 +6,7 @@ import { SiTiktok } from 'react-icons/si'
 const explore = [
   { to: '/meal-tracker', label: 'Meal Tracker & RER' },
   { to: '/care-schedule', label: 'Care Schedule & Reminders' },
-  { to: '/household', label: 'Shared Household' },
+  { to: '/care-network', label: 'Care Network' },
   { to: '/food-library', label: 'Food Library' },
   { to: '/food-scanner', label: 'AI Food Scanner' },
   { to: '/pet-wellness', label: 'Pet Wellness & Hydration' },

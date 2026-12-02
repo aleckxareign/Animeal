@@ -14,6 +14,16 @@ export type Species = 'dog' | 'cat'
 export type LifeStage = 'puppy' | 'kitten' | 'adult' | 'senior'
 export type DietaryPreference = 'any' | 'wet_only' | 'dry_only' | 'home_cooked' | 'picky'
 
+export type CareNetworkRole = 'owner' | 'admin' | 'member' | 'viewer'
+
+export type CareMemberType =
+  | 'family_member'
+  | 'pet_sitter'
+  | 'veterinarian'
+  | 'vet_clinic'
+  | 'groomer'
+  | 'other_provider'
+
 export type Pet = {
   id: string
   name: string
@@ -32,6 +42,11 @@ export type Pet = {
   avoidedFoods?: string[]
   waterGoal: number
   createdAt: string
+  ownerId?: string
+  ownerName?: string
+  isShared?: boolean
+  accessRole?: CareNetworkRole
+  networkIds?: string[]
 }
 
 // ===== Food types =====
@@ -144,26 +159,72 @@ export type ScheduleTask = {
   assignedTo?: string
 }
 
-// ===== Household types =====
+// ===== Care Network types =====
+export type CareNetworkMember = {
+  id: string
+  networkId: string
+  userId?: string
+  name: string
+  email?: string
+  avatarUrl?: string
+  color: string
+  role: CareNetworkRole
+  memberType: CareMemberType
+  status: 'active' | 'invited' | 'revoked'
+  isOwner: boolean
+  invitedByName?: string
+  createdAt?: string
+}
+
+export type CareNetwork = {
+  id: string
+  name: string
+  description?: string
+  ownerId: string
+  ownerName: string
+  inviteCode: string | null
+  inviteCodeStatus: 'active' | 'revoked'
+  inviteCodeExpiresAt?: string | null
+  avatarColor: string
+  myRole: CareNetworkRole
+  memberCount: number
+  petCount: number
+  members: CareNetworkMember[]
+  petIds: string[]
+  createdAt: string
+  updatedAt?: string
+}
+
+export type CareNetworkInvitation = {
+  id: string
+  networkId: string
+  networkName: string
+  ownerId: string
+  ownerName: string
+  email?: string
+  role: Exclude<CareNetworkRole, 'owner'>
+  memberType: CareMemberType
+  invitedBy: string
+  invitedAt: string
+  status: 'pending' | 'accepted' | 'declined'
+}
+
 export type HouseholdMember = {
   id: string
   name: string
   color: string
   isOwner: boolean
-  role?: 'owner' | 'admin' | 'caregiver' | 'sitter'
+  role?: 'owner' | 'admin' | 'member' | 'viewer' | 'caregiver' | 'sitter'
+  memberType?: CareMemberType
   email?: string
   status?: 'active' | 'invited'
   avatarUrl?: string
+  ownerId?: string
+  memberUserId?: string
+  createdAt?: string
 }
 
-export type HouseholdInvitation = {
-  id: string
-  email: string
-  role: 'admin' | 'caregiver' | 'sitter'
-  invitedAt: string
-  invitedBy: string
-  status: 'pending' | 'accepted' | 'declined'
-}
+export type HouseholdInvitation = CareNetworkInvitation
 
 // ===== Chat types =====
 export type ChatMessage = {

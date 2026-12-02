@@ -23,8 +23,9 @@ interface WeightTrackerProps {
 }
 
 export default function WeightTracker({ pet }: WeightTrackerProps) {
-  const { getWeightHistory, logWeight, removeWeightLog } = useApp()
+  const { getWeightHistory, logWeight, removeWeightLog, canLogCareForPet } = useApp()
   const { addToast } = useToast()
+  const canLogCare = canLogCareForPet(pet)
 
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [hoveredPointIndex, setHoveredPointIndex] = useState<number | null>(null)
@@ -303,69 +304,75 @@ export default function WeightTracker({ pet }: WeightTrackerProps) {
           <div>
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-white/10 text-brand-cream mb-2">
               <Calendar className="w-3.5 h-3.5" />
-              Quick Weigh-In
+              {canLogCare ? 'Quick Weigh-In' : 'Read-Only Access'}
             </div>
-            <h4 className="text-lg font-bold">Update {pet.name}&apos;s Weight</h4>
+            <h4 className="text-lg font-bold">
+              {canLogCare ? `Update ${pet.name}'s Weight` : `${pet.name}'s Weight History`}
+            </h4>
             <p className="text-xs text-stone-300 mt-1">
-              Updates the trend graph &amp; daily targets in real time.
+              {canLogCare
+                ? 'Updates the trend graph & daily targets in real time.'
+                : 'Viewer role provides read-only access to recorded weights and trends.'}
             </p>
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              const parsed = parseFloat(inlineWeight)
-              if (Number.isNaN(parsed) || parsed <= 0 || parsed > 120) {
-                setInlineWeightError('Enter a valid weight (0.1 – 120 kg).')
-                return
-              }
-              const rounded = Math.round(parsed * 10) / 10
-              logWeight(pet.id, rounded)
-              addToast(`Updated ${pet.name}'s weight to ${rounded.toFixed(1)} kg!`, 'success')
-              setInlineWeight('')
-              setInlineWeightError('')
-            }}
-            className="mt-4 space-y-2"
-          >
-            <div className="flex gap-2">
-              <div className="relative flex-1">
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0.1"
-                  max="120"
-                  aria-label={`New weight for ${pet.name} in kilograms`}
-                  placeholder={currentDisplayWeight.toFixed(1)}
-                  value={inlineWeight}
-                  onChange={(e) => {
-                    setInlineWeight(e.target.value)
-                    setInlineWeightError('')
-                  }}
-                  className="w-full rounded-xl border border-white/20 bg-white/10 px-3.5 py-2.5 pr-10 text-sm font-bold text-white placeholder:text-white/55 focus:border-emerald-300 focus:outline-none focus:ring-2 focus:ring-emerald-400/30"
-                />
-                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-white/75">
-                  kg
-                </span>
-              </div>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-brand-sage hover:bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors cursor-pointer shrink-0"
-              >
-                <Check className="w-4 h-4" />
-                <span>Save</span>
-              </button>
-            </div>
-            {inlineWeightError && (
-              <p className="text-xs font-semibold text-rose-300">{inlineWeightError}</p>
-            )}
-            <button
-              type="button"
-              onClick={() => setIsModalOpen(true)}
-              className="text-[11px] font-semibold text-emerald-200/90 hover:text-white hover:underline cursor-pointer"
+          {canLogCare && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                const parsed = parseFloat(inlineWeight)
+                if (Number.isNaN(parsed) || parsed <= 0 || parsed > 120) {
+                  setInlineWeightError('Enter a valid weight (0.1 - 120 kg).')
+                  return
+                }
+                const rounded = Math.round(parsed * 10) / 10
+                logWeight(pet.id, rounded)
+                addToast(`Updated ${pet.name}'s weight to ${rounded.toFixed(1)} kg!`, 'success')
+                setInlineWeight('')
+                setInlineWeightError('')
+              }}
+              className="mt-4 space-y-2"
             >
-              + Add entry with past date &amp; notes
-            </button>
-          </form>
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.1"
+                    max="120"
+                    aria-label={`New weight for ${pet.name} in kilograms`}
+                    placeholder={currentDisplayWeight.toFixed(1)}
+                    value={inlineWeight}
+                    onChange={(e) => {
+                      setInlineWeight(e.target.value)
+                      setInlineWeightError('')
+                    }}
+                    className="w-full rounded-xl border border-white/20 bg-white/10 px-3.5 py-2.5 pr-10 text-sm font-bold text-white placeholder:text-white/55 focus:border-emerald-300 focus:outline-none focus:ring-2 focus:ring-emerald-400/30"
+                  />
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-white/75">
+                    kg
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-brand-sage hover:bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors cursor-pointer shrink-0"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Save</span>
+                </button>
+              </div>
+              {inlineWeightError && (
+                <p className="text-xs font-semibold text-rose-300">{inlineWeightError}</p>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(true)}
+                className="text-[11px] font-semibold text-emerald-200/90 hover:text-white hover:underline cursor-pointer"
+              >
+                + Add entry with past date &amp; notes
+              </button>
+            </form>
+          )}
         </div>
       </div>
 
@@ -597,7 +604,7 @@ export default function WeightTracker({ pet }: WeightTrackerProps) {
                       {entry.notes || <span className="text-stone-300 italic">—</span>}
                     </td>
                     <td className="py-3.5 pr-2 text-right">
-                      {entry.id !== 'initial-baseline' && (
+                      {canLogCare && entry.id !== 'initial-baseline' && (
                         <button
                           type="button"
                           onClick={() => handleDeleteLog(entry.id)}

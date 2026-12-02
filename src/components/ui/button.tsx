@@ -53,7 +53,13 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 
     if (to) {
       return (
-        <Link to={to} className={classes}>
+        <Link
+          to={to}
+          id={props.id}
+          title={props.title}
+          aria-label={props['aria-label']}
+          className={classes}
+        >
           {children}
         </Link>
       )
@@ -74,4 +80,5 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 Button.displayName = "Button"
 
 export default Button
+// eslint-disable-next-line react-refresh/only-export-components
 export { Button, buttonVariants }

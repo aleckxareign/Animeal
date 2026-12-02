@@ -17,7 +17,7 @@ import PetOnboardingModal from '../components/meal-tracker/PetOnboardingModal'
 import QuickReminders from '../components/meal-tracker/QuickReminders'
 
 export default function MealTrackerPage() {
-  const { pets, activePet, getTodayFeedings } = useApp()
+  const { pets, activePet, getTodayFeedings, canLogCareForPet } = useApp()
 
   const [isAddPetOpen, setIsAddPetOpen] = useState(false)
   const [isEditPetOpen, setIsEditPetOpen] = useState(false)
@@ -141,7 +141,11 @@ export default function MealTrackerPage() {
             <PlateVisualization
               feedings={todayFeedings}
               petName={currentPet.name}
-              onOpenFeedModal={() => setIsFeedModalOpen(true)}
+              onOpenFeedModal={
+                canLogCareForPet(currentPet)
+                  ? () => setIsFeedModalOpen(true)
+                  : undefined
+              }
             />
           </div>
 

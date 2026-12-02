@@ -38,7 +38,7 @@ function mergePreferredFoods(customList: string[], textInput: string): string[] 
 }
 
 export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps) {
-  const { updatePet, removePet } = useApp()
+  const { updatePet, removePet, canDeletePet } = useApp()
   const { addToast } = useToast()
 
   const [name, setName] = useState(pet.name)
@@ -471,14 +471,20 @@ export default function EditPetModal({ isOpen, pet, onClose }: EditPetModalProps
 
         {/* Sticky Footer Actions */}
         <div className="shrink-0 flex items-center justify-between border-t border-foreground/10 bg-card px-6 py-4">
-          <button
-            type="button"
-            onClick={() => setShowDeleteConfirm(true)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-destructive hover:underline cursor-pointer"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Remove Pet
-          </button>
+          {canDeletePet(pet) ? (
+            <button
+              type="button"
+              onClick={() => setShowDeleteConfirm(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-destructive hover:underline cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Remove Pet
+            </button>
+          ) : (
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Shared pet (only owner can remove)
+            </span>
+          )}
 
           <div className="flex items-center gap-2">
             <button

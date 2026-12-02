@@ -1,11 +1,13 @@
 import 'dotenv/config'
 import express from 'express'
 import cors from 'cors'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import helmet from 'helmet'
 import rateLimit from 'express-rate-limit'
+import { createClient } from '@supabase/supabase-js'
 import { handleAiChat, handleAiScan, handleAiAnalyzeText, handleAiTranscribe } from './gemini-proxy.js'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -572,6 +574,512 @@ app.delete('/api/household/:id', (req, res) => {
   db.household = db.household.filter((m) => m.id !== req.params.id)
   writeDb(db)
   res.json({ success: true, message: 'Household member removed' })
+})
+
+// ── 5.05 CARE NETWORKS BACKEND (JWT-Verified Multi-Network & Invite Code Engine) ──
+const supabaseAdminVerify =
+  process.env.VITE_SUPABASE_URL && process.env.VITE_SUPABASE_ANON_KEY
+    ? createClient(process.env.VITE_SUPABASE_URL, process.env.VITE_SUPABASE_ANON_KEY, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      })
+    : null
+
+function generateSecureInviteCode(existingNetworks = []) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const existingCodes = new Set(
+    existingNetworks
+      .map((n) => (n.inviteCode ? String(n.inviteCode).toUpperCase() : ''))
+      .filter(Boolean),
+  )
+  while (true) {
+    const bytes = crypto.randomBytes(8)
+    let code = 'ANM-'
+    for (let i = 0; i < 8; i++) {
+      if (i === 4) code += '-'
+      code += alphabet[bytes[i] % 32]
+    }
+    if (!existingCodes.has(code)) return code
+  }
+}
+
+function normalizeInviteCodeServer(raw) {
+  const compact = String(raw || '').trim().toUpperCase().replace(/\s+/g, '')
+  if (!compact) return ''
+  const alnum = compact.replace(/[^A-Z0-9]/g, '')
+  if (alnum.length === 11 && alnum.startsWith('ANM')) {
+    return `ANM-${alnum.slice(3, 7)}-${alnum.slice(7, 11)}`
+  }
+  if (alnum.length === 8) {
+    return `ANM-${alnum.slice(0, 4)}-${alnum.slice(4, 8)}`
+  }
+  return compact
+}
+
+async function resolveCareNetworkAuth(req) {
+  const authHeader = req.headers.authorization || ''
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+  if (token && supabaseAdminVerify) {
+    try {
+      const { data, error } = await supabaseAdminVerify.auth.getUser(token)
+      if (!error && data?.user) {
+        const u = data.user
+        const email = (u.email || '').toLowerCase()
+        const fullName =
+          u.user_metadata?.full_name ||
+          u.user_metadata?.name ||
+          (email ? email.split('@')[0] : 'Member')
+        return {
+          id: u.id,
+          email,
+          fullName,
+          avatarUrl: u.user_metadata?.avatar_url || u.user_metadata?.picture || undefined,
+        }
+      }
+    } catch {
+      // Ignore verification error
+    }
+  }
+  // Local test header fallback only in non-production
+  if (!isProduction && req.headers['x-dev-user-id']) {
+    return {
+      id: String(req.headers['x-dev-user-id']),
+      email: String(req.headers['x-dev-user-email'] || '').toLowerCase(),
+      fullName: String(req.headers['x-dev-user-name'] || 'Member'),
+    }
+  }
+  return null
+}
+
+function getMemberRoleInNetwork(net, userId) {
+  if (!net || !userId) return null
+  if (net.ownerId === userId) return 'owner'
+  const active = (net.members || []).find(
+    (m) => m.status === 'active' && m.userId === userId,
+  )
+  return active ? active.role : null
+}
+
+app.get('/api/care-networks', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ error: 'Authentication required' })
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+
+  const networks = []
+  const incomingInvites = []
+
+  for (const net of db.careNetworks) {
+    const role = getMemberRoleInNetwork(net, user.id)
+    const activeCount = Math.max(
+      1,
+      (net.members || []).filter((m) => m.status === 'active').length,
+    )
+    const petIds = Array.isArray(net.petIds) ? net.petIds : []
+
+    if (role) {
+      networks.push({
+        ...net,
+        inviteCode: net.inviteCodeStatus === 'active' ? net.inviteCode : null,
+        myRole: role,
+        memberCount: activeCount,
+        petCount: petIds.length,
+        petIds,
+      })
+    } else if (user.email) {
+      const pending = (net.members || []).find(
+        (m) => m.status === 'invited' && (m.email || '').toLowerCase() === user.email,
+      )
+      if (pending) {
+        incomingInvites.push({
+          id: pending.id,
+          networkId: net.id,
+          networkName: net.name,
+          ownerId: net.ownerId,
+          ownerName: net.ownerName,
+          email: pending.email,
+          role: pending.role === 'owner' ? 'member' : pending.role,
+          memberType: pending.memberType || 'family_member',
+          invitedBy: pending.invitedByName || net.ownerName,
+          invitedAt: pending.createdAt || net.createdAt,
+          status: 'pending',
+        })
+      }
+    }
+  }
+
+  res.json({ networks, incomingInvites })
+})
+
+app.post('/api/care-networks', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ ok: false, message: 'Authentication required.' })
+
+  const cleanName = String(req.body?.name || '').trim()
+  if (cleanName.length < 2) {
+    return res.status(400).json({
+      ok: false,
+      message: 'Please enter a Care Network name (at least 2 characters).',
+    })
+  }
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+  const colors = ['#164040', '#44632f', '#0e5273', '#7c4a15', '#4a154b']
+  const ownedCount = db.careNetworks.filter((n) => n.ownerId === user.id).length
+  const code = generateSecureInviteCode(db.careNetworks)
+  const now = new Date().toISOString()
+  const networkId = crypto.randomUUID()
+  const initialPetIds = Array.isArray(req.body?.petIds) ? req.body.petIds : []
+
+  const newNet = {
+    id: networkId,
+    name: cleanName,
+    description: req.body?.description ? String(req.body.description).trim() : undefined,
+    ownerId: user.id,
+    ownerName: user.fullName,
+    inviteCode: code,
+    inviteCodeStatus: 'active',
+    avatarColor: colors[ownedCount % colors.length],
+    members: [
+      {
+        id: crypto.randomUUID(),
+        networkId,
+        userId: user.id,
+        name: user.fullName,
+        email: user.email || undefined,
+        avatarUrl: user.avatarUrl,
+        color: '#44632f',
+        role: 'owner',
+        memberType: 'family_member',
+        status: 'active',
+        isOwner: true,
+        createdAt: now,
+      },
+    ],
+    petIds: initialPetIds,
+    createdAt: now,
+    updatedAt: now,
+  }
+
+  db.careNetworks.push(newNet)
+  writeDb(db)
+
+  res.status(201).json({
+    ok: true,
+    networkId: newNet.id,
+    name: newNet.name,
+    inviteCode: code,
+  })
+})
+
+app.post('/api/care-networks/join', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ ok: false, message: 'Authentication required.' })
+
+  const normalized = normalizeInviteCodeServer(req.body?.code)
+  if (normalized.length < 6) {
+    return res.status(400).json({
+      ok: false,
+      reason: 'invalid_code',
+      message: 'Please enter a valid Care Network invitation code.',
+    })
+  }
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+
+  const net = db.careNetworks.find(
+    (n) => n.inviteCode && String(n.inviteCode).toUpperCase() === normalized,
+  )
+  if (!net) {
+    return res.status(404).json({
+      ok: false,
+      reason: 'invalid_code',
+      message: 'Invitation code not found. It may be invalid, regenerated, or revoked.',
+    })
+  }
+
+  if (net.inviteCodeStatus !== 'active') {
+    return res.status(400).json({
+      ok: false,
+      reason: 'revoked_code',
+      message: 'This invitation code has been revoked by the network owner.',
+    })
+  }
+
+  const existingRole = getMemberRoleInNetwork(net, user.id)
+  if (existingRole) {
+    return res.status(409).json({
+      ok: false,
+      reason: 'already_member',
+      networkId: net.id,
+      networkName: net.name,
+      message: `You are already a member of "${net.name}".`,
+    })
+  }
+
+  const colors = ['#44632f', '#164040', '#b5432f', '#8b6914', '#6b21a8', '#0e7490']
+  const pendingIdx = (net.members || []).findIndex(
+    (m) => m.status === 'invited' && user.email && (m.email || '').toLowerCase() === user.email,
+  )
+
+  if (pendingIdx >= 0) {
+    net.members[pendingIdx] = {
+      ...net.members[pendingIdx],
+      userId: user.id,
+      name: user.fullName,
+      email: user.email || net.members[pendingIdx].email,
+      avatarUrl: user.avatarUrl || net.members[pendingIdx].avatarUrl,
+      status: 'active',
+    }
+  } else {
+    net.members.push({
+      id: crypto.randomUUID(),
+      networkId: net.id,
+      userId: user.id,
+      name: user.fullName,
+      email: user.email || undefined,
+      avatarUrl: user.avatarUrl,
+      color: colors[net.members.length % colors.length],
+      role: 'member',
+      memberType: 'family_member',
+      status: 'active',
+      isOwner: false,
+      createdAt: new Date().toISOString(),
+    })
+  }
+
+  net.updatedAt = new Date().toISOString()
+  writeDb(db)
+
+  res.json({
+    ok: true,
+    networkId: net.id,
+    networkName: net.name,
+  })
+})
+
+app.post('/api/care-networks/:id/regenerate-code', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ ok: false, message: 'Authentication required.' })
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+  const net = db.careNetworks.find((n) => n.id === req.params.id)
+  if (!net) return res.status(404).json({ ok: false, message: 'Care Network not found.' })
+
+  const role = getMemberRoleInNetwork(net, user.id)
+  if (role !== 'owner' && role !== 'admin') {
+    return res.status(403).json({
+      ok: false,
+      reason: 'unauthorized',
+      message: 'Only the Network Owner or Admin can regenerate invitation codes.',
+    })
+  }
+
+  const newCode = generateSecureInviteCode(db.careNetworks)
+  net.inviteCode = newCode
+  net.inviteCodeStatus = 'active'
+  net.updatedAt = new Date().toISOString()
+  writeDb(db)
+
+  res.json({ ok: true, inviteCode: newCode, inviteCodeStatus: 'active' })
+})
+
+app.post('/api/care-networks/:id/revoke-code', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ ok: false, message: 'Authentication required.' })
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+  const net = db.careNetworks.find((n) => n.id === req.params.id)
+  if (!net) return res.status(404).json({ ok: false, message: 'Care Network not found.' })
+
+  const role = getMemberRoleInNetwork(net, user.id)
+  if (role !== 'owner' && role !== 'admin') {
+    return res.status(403).json({
+      ok: false,
+      reason: 'unauthorized',
+      message: 'Only the Network Owner or Admin can revoke invitation codes.',
+    })
+  }
+
+  net.inviteCode = null
+  net.inviteCodeStatus = 'revoked'
+  net.updatedAt = new Date().toISOString()
+  writeDb(db)
+
+  res.json({ ok: true, inviteCode: null, inviteCodeStatus: 'revoked' })
+})
+
+app.patch('/api/care-networks/:id', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ ok: false })
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+  const net = db.careNetworks.find((n) => n.id === req.params.id)
+  if (!net) return res.status(404).json({ ok: false })
+
+  const role = getMemberRoleInNetwork(net, user.id)
+  if (role !== 'owner' && role !== 'admin') return res.status(403).json({ ok: false })
+
+  if (req.body?.name !== undefined) net.name = String(req.body.name).trim()
+  if (req.body?.description !== undefined) {
+    net.description = String(req.body.description).trim() || undefined
+  }
+  if (Array.isArray(req.body?.petIds)) {
+    net.petIds = Array.from(new Set(req.body.petIds.map(String)))
+  }
+  net.updatedAt = new Date().toISOString()
+  writeDb(db)
+  res.json({ ok: true })
+})
+
+app.delete('/api/care-networks/:id', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ ok: false })
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+  const net = db.careNetworks.find((n) => n.id === req.params.id)
+  if (!net) return res.status(404).json({ ok: false })
+  if (net.ownerId !== user.id) return res.status(403).json({ ok: false })
+
+  db.careNetworks = db.careNetworks.filter((n) => n.id !== req.params.id)
+  writeDb(db)
+  res.json({ ok: true })
+})
+
+app.post('/api/care-networks/:id/members', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ ok: false, message: 'Authentication required.' })
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+  const net = db.careNetworks.find((n) => n.id === req.params.id)
+  if (!net) return res.status(404).json({ ok: false, message: 'Care Network not found.' })
+
+  const callerRole = getMemberRoleInNetwork(net, user.id)
+  if (callerRole !== 'owner' && callerRole !== 'admin') {
+    return res.status(403).json({ ok: false, message: 'Unauthorized.' })
+  }
+
+  const cleanEmail = String(req.body?.email || '').trim().toLowerCase()
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return res.status(400).json({ ok: false, message: 'Valid email is required.' })
+  }
+
+  const duplicate = (net.members || []).find(
+    (m) => m.status !== 'revoked' && (m.email || '').toLowerCase() === cleanEmail,
+  )
+  if (duplicate) {
+    return res.status(409).json({
+      ok: false,
+      message:
+        duplicate.status === 'active'
+          ? `${cleanEmail} is already an active member of this Care Network.`
+          : `A pending Member Invitation has already been sent to ${cleanEmail}.`,
+    })
+  }
+
+  const colors = ['#44632f', '#164040', '#b5432f', '#8b6914', '#6b21a8', '#0e7490']
+  const member = {
+    id: crypto.randomUUID(),
+    networkId: net.id,
+    name: req.body?.name ? String(req.body.name).trim() : cleanEmail.split('@')[0],
+    email: cleanEmail,
+    color: colors[net.members.length % colors.length],
+    role: req.body?.role || 'member',
+    memberType: req.body?.memberType || 'family_member',
+    status: 'invited',
+    isOwner: false,
+    invitedByName: user.fullName,
+    createdAt: new Date().toISOString(),
+  }
+  net.members.push(member)
+  writeDb(db)
+  res.status(201).json({ ok: true, member })
+})
+
+app.patch('/api/care-networks/members/:memberId', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ ok: false })
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+  for (const net of db.careNetworks) {
+    const member = (net.members || []).find((m) => m.id === req.params.memberId)
+    if (!member) continue
+    const callerRole = getMemberRoleInNetwork(net, user.id)
+    if (callerRole !== 'owner' && !(callerRole === 'admin' && member.role !== 'owner' && member.role !== 'admin')) {
+      return res.status(403).json({ ok: false })
+    }
+    if (req.body?.role && !member.isOwner) member.role = req.body.role
+    if (req.body?.memberType) member.memberType = req.body.memberType
+    writeDb(db)
+    return res.json({ ok: true })
+  }
+  res.status(404).json({ ok: false })
+})
+
+app.delete('/api/care-networks/members/:memberId', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ ok: false })
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+  for (const net of db.careNetworks) {
+    const member = (net.members || []).find((m) => m.id === req.params.memberId)
+    if (!member) continue
+    if (member.isOwner) return res.status(400).json({ ok: false })
+    const callerRole = getMemberRoleInNetwork(net, user.id)
+    const isSelf =
+      member.userId === user.id ||
+      (member.status === 'invited' && user.email && (member.email || '').toLowerCase() === user.email)
+    if (!isSelf && callerRole !== 'owner' && !(callerRole === 'admin' && member.role !== 'admin')) {
+      return res.status(403).json({ ok: false })
+    }
+    net.members = net.members.filter((m) => m.id !== req.params.memberId)
+    writeDb(db)
+    return res.json({ ok: true })
+  }
+  res.status(404).json({ ok: false })
+})
+
+app.post('/api/care-networks/invites/:memberId/accept', async (req, res) => {
+  const user = await resolveCareNetworkAuth(req)
+  if (!user) return res.status(401).json({ ok: false, message: 'Authentication required.' })
+
+  const db = readDb()
+  db.careNetworks = db.careNetworks || []
+  for (const net of db.careNetworks) {
+    const idx = (net.members || []).findIndex(
+      (m) =>
+        m.id === req.params.memberId &&
+        m.status === 'invited' &&
+        user.email &&
+        (m.email || '').toLowerCase() === user.email,
+    )
+    if (idx === -1) continue
+    if (getMemberRoleInNetwork(net, user.id)) {
+      net.members.splice(idx, 1)
+      writeDb(db)
+      return res.json({ ok: true, networkId: net.id, networkName: net.name })
+    }
+    net.members[idx] = {
+      ...net.members[idx],
+      userId: user.id,
+      name: user.fullName,
+      email: user.email,
+      avatarUrl: user.avatarUrl || net.members[idx].avatarUrl,
+      status: 'active',
+    }
+    writeDb(db)
+    return res.json({ ok: true, networkId: net.id, networkName: net.name })
+  }
+  res.status(404).json({ ok: false, message: 'Member Invitation not found.' })
 })
 
 // ── 5.1 FOODS & CUSTOM FOODS ──

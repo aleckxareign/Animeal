@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { X, HelpCircle, PhoneCall, AlertTriangle, BookOpen, ChevronDown, Mail, ExternalLink, ShieldAlert } from 'lucide-react'
+import { X, HelpCircle, PhoneCall, BookOpen, ChevronDown, Mail, ExternalLink, ShieldAlert } from 'lucide-react'
 
 interface HelpCenterModalProps {
   isOpen: boolean
@@ -16,8 +16,8 @@ const FAQS = [
     a: 'Snap or upload a photo of your pet food packaging. Animeal extracts the Guaranteed Analysis (Crude Protein, Crude Fat, Moisture, Crude Fiber) and Net Weight, compares them against AAFCO nutritional standards, and calculates cost-per-calorie in Philippine Pesos (₱).',
   },
   {
-    q: 'How does Shared Household work?',
-    a: 'You can invite family members, roommates, or pet sitters to your household. Everyone can log feedings ("Napakain ko na!"), check who fed the pet last, and view schedule reminders in real-time to prevent accidental double-feeding.',
+    q: 'How does Care Network work?',
+    a: 'You can create a Care Network or join an existing one with an invitation code. Invite family members, pet sitters, veterinarians, or groomers with custom role permissions so everyone stays updated on meals, hydration, and schedules.',
   },
   {
     q: 'Are the veterinary recommendations final medical advice?',

@@ -97,6 +97,7 @@ export default function Hero({ className = '' }: { className?: string }) {
 
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <Button
+              id="tour-get-started"
               to="/meal-tracker"
               size="lg"
               className="rounded-full bg-brand-dark px-6 font-semibold text-white shadow-md shadow-brand-dark/15 hover:bg-brand-sage"

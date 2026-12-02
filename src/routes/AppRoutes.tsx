@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import Layout from '../components/layout/Layout'
 import ProtectedRoute from './ProtectedRoute'
@@ -12,8 +12,13 @@ const FoodScannerPage = lazy(() => import('../pages/FoodScannerPage'))
 const PetWellnessPage = lazy(() => import('../pages/PetWellnessPage'))
 const AskMealiePage = lazy(() => import('../pages/AskMealiePage'))
 const CareSchedulePage = lazy(() => import('../pages/CareSchedulePage'))
-const HouseholdPage = lazy(() => import('../pages/HouseholdPage'))
+const CareNetworkPage = lazy(() => import('../pages/CareNetworkPage'))
 const NotFoundPage = lazy(() => import('../pages/NotFoundPage'))
+
+function LegacyHouseholdRedirect() {
+  const location = useLocation()
+  return <Navigate to={`/care-network${location.search}`} replace />
+}
 
 function PageLoader() {
   return (
@@ -71,7 +76,8 @@ export default function AppRoutes() {
             <Route path="/food-scanner" element={<FoodScannerPage />} />
             <Route path="/pet-wellness" element={<PetWellnessPage />} />
             <Route path="/care-schedule" element={<CareSchedulePage />} />
-            <Route path="/household" element={<HouseholdPage />} />
+            <Route path="/care-network" element={<CareNetworkPage />} />
+            <Route path="/household" element={<LegacyHouseholdRedirect />} />
             <Route path="/ask-mealie" element={<AskMealiePage />} />
           </Route>
 

@@ -21,9 +21,17 @@ interface WaterTrackerProps {
 }
 
 export default function WaterTracker({ pet }: WaterTrackerProps) {
-  const { getTodayWater, getHydrationTrend7Days, waterLogs, logWater, household } = useApp()
+  const {
+    getTodayWater,
+    getHydrationTrend7Days,
+    waterLogs,
+    logWater,
+    household,
+    canLogCareForPet,
+  } = useApp()
   const { user } = useAuth()
   const { addToast } = useToast()
+  const canLogCare = canLogCareForPet(pet)
 
   const [hoveredBarIndex, setHoveredBarIndex] = useState<number | null>(null)
   const [customMl, setCustomMl] = useState('')
@@ -209,64 +217,70 @@ export default function WaterTracker({ pet }: WaterTrackerProps) {
         </div>
 
         {/* Direct Quick-Add Water Controls */}
-        <div className="pt-4 border-t border-border flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground mr-1">
-              Quick Log Water:
-            </span>
-            {[50, 100, 200, 250].map((ml) => (
-              <button
-                key={ml}
-                type="button"
-                onClick={() => handleQuickLogWater(ml)}
-                className="inline-flex items-center gap-1 rounded-xl border border-cyan-200 dark:border-cyan-500/30 bg-cyan-50/70 dark:bg-cyan-500/15 px-3.5 py-2 text-xs font-bold text-cyan-900 dark:text-cyan-200 hover:bg-cyan-100 dark:hover:bg-cyan-500/25 transition cursor-pointer active:scale-95"
-              >
-                <Droplets className="size-3.5 text-cyan-600 dark:text-cyan-300" />
-                <span>+{ml}ml</span>
-              </button>
-            ))}
-          </div>
+        {canLogCare ? (
+          <div className="pt-4 border-t border-border flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground mr-1">
+                Quick Log Water:
+              </span>
+              {[50, 100, 200, 250].map((ml) => (
+                <button
+                  key={ml}
+                  type="button"
+                  onClick={() => handleQuickLogWater(ml)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-cyan-200 dark:border-cyan-500/30 bg-cyan-50/70 dark:bg-cyan-500/15 px-3.5 py-2 text-xs font-bold text-cyan-900 dark:text-cyan-200 hover:bg-cyan-100 dark:hover:bg-cyan-500/25 transition cursor-pointer active:scale-95"
+                >
+                  <Droplets className="size-3.5 text-cyan-600 dark:text-cyan-300" />
+                  <span>+{ml}ml</span>
+                </button>
+              ))}
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {household.length > 1 && (
-              <select
-                aria-label="Logged by household member"
-                value={selectedLogger}
-                onChange={(e) => setSelectedLogger(e.target.value)}
-                className="rounded-xl border border-border bg-background px-2.5 py-2 text-xs font-semibold text-foreground"
-              >
-                {household.map((m) => (
-                  <option key={m.id} value={m.name}>
-                    by {m.name}
-                  </option>
-                ))}
-              </select>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {household.length > 1 && (
+                <select
+                  aria-label="Logged by Care Network member"
+                  value={selectedLogger}
+                  onChange={(e) => setSelectedLogger(e.target.value)}
+                  className="rounded-xl border border-border bg-background px-2.5 py-2 text-xs font-semibold text-foreground"
+                >
+                  {household.map((m) => (
+                    <option key={m.id} value={m.name}>
+                      by {m.name}
+                    </option>
+                  ))}
+                </select>
+              )}
 
-            <form onSubmit={handleCustomSubmit} className="flex items-center gap-2">
-              <div className="relative">
-                <input
-                  type="number"
-                  min="1"
-                  max="5000"
-                  step="5"
-                  value={customMl}
-                  onChange={(e) => setCustomMl(e.target.value)}
-                  placeholder="Custom ml"
-                  aria-label="Custom water amount in milliliters"
-                  className="w-28 rounded-xl border border-border bg-background px-3 py-2 text-xs font-semibold text-foreground placeholder:text-muted-foreground focus:border-cyan-500 focus:outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1 rounded-xl bg-brand-sage px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-brand-sage/90 transition cursor-pointer"
-              >
-                <Plus className="size-3.5" />
-                <span>Log ml</span>
-              </button>
-            </form>
+              <form onSubmit={handleCustomSubmit} className="flex items-center gap-2">
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="1"
+                    max="5000"
+                    step="5"
+                    value={customMl}
+                    onChange={(e) => setCustomMl(e.target.value)}
+                    placeholder="Custom ml"
+                    aria-label="Custom water amount in milliliters"
+                    className="w-28 rounded-xl border border-border bg-background px-3 py-2 text-xs font-semibold text-foreground placeholder:text-muted-foreground focus:border-cyan-500 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 rounded-xl bg-brand-sage px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-brand-sage/90 transition cursor-pointer"
+                >
+                  <Plus className="size-3.5" />
+                  <span>Log ml</span>
+                </button>
+              </form>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="pt-4 border-t border-border flex items-center justify-between text-xs text-muted-foreground">
+            <span>Viewer Role · Read-only hydration history for {pet.name}.</span>
+          </div>
+        )}
       </div>
 
       {/* 7-Day Hydration Trend Chart + Today's Log History */}

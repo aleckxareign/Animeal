@@ -65,6 +65,7 @@ export default function PetOnboardingModal({
   const [newDietFoodInput, setNewDietFoodInput] = useState('')
   const [preferredFoodsText, setPreferredFoodsText] = useState('')
   const [avoidedFoodsText, setAvoidedFoodsText] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
 
   if (!isOpen) return null
 
@@ -128,7 +129,8 @@ export default function PetOnboardingModal({
       setStep((current) => current + 1)
       return
     }
-    if (!name.trim()) return
+    if (!name.trim() || isSubmitting) return
+    setIsSubmitting(true)
 
     const finalAge = ageUnit === 'years' ? parsedAge : Number((parsedAge / 12).toFixed(1))
     const mergedPreferredFoods = mergePreferredFoods(customDietFoods, preferredFoodsText)
@@ -653,7 +655,7 @@ export default function PetOnboardingModal({
               key="save"
               type="submit"
               form="pet-onboarding-form"
-              disabled={!name.trim()}
+              disabled={!name.trim() || isSubmitting}
               className="inline-flex items-center gap-2 rounded-xl bg-brand-sage px-6 py-2.5 text-sm font-bold text-white shadow-md transition hover:bg-brand-sage/90 disabled:opacity-40 cursor-pointer"
             >
               <Heart className="h-4 w-4 fill-white" />

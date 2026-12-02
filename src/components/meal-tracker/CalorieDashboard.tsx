@@ -18,8 +18,15 @@ export default function CalorieDashboard({
   pet,
   onOpenFeedModal,
 }: CalorieDashboardProps) {
-  const { getTodayFeedings, getTodayCalories, getTodayWater, household } = useApp()
+  const {
+    getTodayFeedings,
+    getTodayCalories,
+    getTodayWater,
+    household,
+    canLogCareForPet,
+  } = useApp()
   const { user } = useAuth()
+  const canLogCare = canLogCareForPet(pet)
 
   const todayFeedings = getTodayFeedings(pet.id)
   const consumedCalories = getTodayCalories(pet.id)
@@ -186,22 +193,32 @@ export default function CalorieDashboard({
                   </span>{' '}
                   <span className="text-muted-foreground">• {timeAgo(latestFeeding.timestamp)}</span>
                 </p>
+              ) : canLogCare ? (
+                <p className="text-muted-foreground font-medium">
+                  No meals logged yet today. Tap <strong className="text-foreground">Napakain ako</strong>!
+                </p>
               ) : (
                 <p className="text-muted-foreground font-medium">
-                  No meals logged yet today — tap <strong className="text-foreground">Napakain ako</strong>!
+                  No meals logged yet today for {pet.name}.
                 </p>
               )}
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenFeedModal}
-            className="flex items-center justify-center gap-2 rounded-2xl bg-brand-sage px-5 py-3 text-sm font-bold text-white shadow-md hover:bg-brand-sage/90 hover:shadow-lg transition-all transform hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Napakain ako</span>
-          </button>
+          {canLogCare ? (
+            <button
+              type="button"
+              onClick={onOpenFeedModal}
+              className="flex items-center justify-center gap-2 rounded-2xl bg-brand-sage px-5 py-3 text-sm font-bold text-white shadow-md hover:bg-brand-sage/90 hover:shadow-lg transition-all transform hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Napakain ako</span>
+            </button>
+          ) : (
+            <span className="inline-flex items-center justify-center rounded-xl border border-border bg-muted/70 px-3.5 py-2 text-xs font-semibold text-muted-foreground">
+              Viewer Role · Read-only nutrition log
+            </span>
+          )}
         </div>
       </div>
 

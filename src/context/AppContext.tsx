@@ -13,10 +13,15 @@ import type {
   WeightLog,
   ScheduleTask,
   HouseholdMember,
+  CareNetwork,
+  CareNetworkInvitation,
+  CareNetworkRole,
+  CareMemberType,
   FoodItem,
   ActivityTickerItem,
   DailyHydrationPoint,
 } from '../types'
+import { ROLE_META } from '../utils/care-network'
 import { loadFromStorage, saveToStorage, generateId } from '../utils/storage'
 import {
   calculateDailyCalories,
@@ -165,7 +170,70 @@ type AppContextType = AppState & {
   snoozeTask: (id: string, until: string) => void
   removeTask: (id: string) => void
   getPendingTasks: (petId: string) => ScheduleTask[]
-  // Household actions
+  // Care Network actions & state
+  careNetworks: CareNetwork[]
+  activeNetworkId: string | null
+  activeNetwork: CareNetwork | null
+  careNetworksLoading: boolean
+  careNetworkMigrationNeeded: boolean
+  incomingInvites: CareNetworkInvitation[]
+  selectCareNetwork: (networkId: string) => void
+  createCareNetwork: (input: {
+    name: string
+    description?: string
+    connectExistingPets?: boolean
+  }) => Promise<{
+    ok: boolean
+    networkId?: string
+    inviteCode?: string
+    name?: string
+    message?: string
+  }>
+  joinCareNetworkByCode: (code: string) => Promise<{
+    ok: boolean
+    reason?: string
+    networkId?: string
+    networkName?: string
+    message?: string
+  }>
+  regenerateNetworkCode: (networkId: string) => Promise<{
+    ok: boolean
+    inviteCode?: string
+    message?: string
+  }>
+  revokeNetworkCode: (networkId: string) => Promise<{
+    ok: boolean
+    message?: string
+  }>
+  updateCareNetworkDetails: (
+    networkId: string,
+    updates: { name?: string; description?: string }
+  ) => Promise<boolean>
+  deleteCareNetwork: (networkId: string) => Promise<boolean>
+  inviteNetworkMember: (input: {
+    networkId: string
+    email: string
+    name?: string
+    role: Exclude<CareNetworkRole, 'owner'>
+    memberType: CareMemberType
+  }) => Promise<{ ok: boolean; message?: string }>
+  updateNetworkMember: (
+    memberId: string,
+    updates: {
+      role?: Exclude<CareNetworkRole, 'owner'>
+      memberType?: CareMemberType
+    }
+  ) => Promise<boolean>
+  removeNetworkMember: (memberId: string) => Promise<boolean>
+  acceptIncomingInvite: (inviteId: string) => Promise<{
+    ok: boolean
+    networkId?: string
+    message: string
+  }>
+  declineIncomingInvite: (inviteId: string) => Promise<void>
+  leaveCareNetwork: (networkId: string) => Promise<boolean>
+  syncNetworkPets: (networkId: string, petIds: string[]) => Promise<boolean>
+  refreshCareNetwork: () => Promise<void>
   addMember: (
     name: string,
     options?: {
@@ -176,6 +244,10 @@ type AppContextType = AppState & {
     }
   ) => void
   removeMember: (id: string) => void
+  canEditPet: (pet?: Pet | null) => boolean
+  canDeletePet: (pet?: Pet | null) => boolean
+  canManageSchedules: (pet?: Pet | null) => boolean
+  canLogCareForPet: (pet?: Pet | null) => boolean
   // Custom food actions
   addCustomFood: (food: Omit<FoodItem, 'id' | 'verified' | 'isCustom'>) => void
   updateCustomFood: (id: string, updates: Partial<FoodItem>) => void
@@ -202,17 +274,35 @@ function toLocalDateKey(value: string | Date): string {
   return `${year}-${month}-${day}`
 }
 
+function getActiveNetworkPointerKey(userId?: string | null): string | null {
+  if (!userId) return null
+  return `active-network-id-${userId}`
+}
+
+function dedupePetsById(list: Pet[]): Pet[] {
+  const seen = new Set<string>()
+  const out: Pet[] = []
+  for (const item of list) {
+    if (!item.id || seen.has(item.id)) continue
+    seen.add(item.id)
+    out.push(item)
+  }
+  return out
+}
+
 // ───────── Provider ─────────
 export function AppProvider({ children, preview = false }: { children: ReactNode; preview?: boolean }) {
   const { user } = useAuth()
   const userId = user?.id ?? null
   const userFullName = user?.fullName ?? null
+  const userEmail = user?.email ?? null
 
   return (
     <AppProviderInner
       key={preview ? 'preview' : (userId ?? 'anon')}
       userId={userId}
       userFullName={userFullName}
+      userEmail={userEmail}
       preview={preview}
     >
       {children}
@@ -224,11 +314,13 @@ function AppProviderInner({
   children,
   userId,
   userFullName,
+  userEmail,
   preview,
 }: {
   children: ReactNode
   userId: string | null
   userFullName: string | null
+  userEmail: string | null
   preview: boolean
 }) {
   const isCloudUser = Boolean(isSupabaseConfigured && userId && userId !== 'demo-user-id')
@@ -236,127 +328,251 @@ function AppProviderInner({
   const [state, setState] = useState<AppState>(() => {
     if (preview) return previewState
     const key = getUserStorageKey(userId)
-    return key ? loadFromStorage(key, defaultState) : defaultState
+    const loaded = key ? loadFromStorage(key, defaultState) : defaultState
+    return {
+      ...loaded,
+      // Shared pets are always loaded fresh from Supabase, never persisted in local cache
+      pets: dedupePetsById((loaded.pets || []).filter((p) => !p.isShared)),
+    }
   })
   const [verifiedCloudFoods, setVerifiedCloudFoods] = useState<FoodItem[]>([])
+  const [careNetworks, setCareNetworks] = useState<CareNetwork[]>([])
+  const [activeNetworkId, setActiveNetworkId] = useState<string | null>(() => {
+    const ptrKey = getActiveNetworkPointerKey(userId)
+    return ptrKey ? loadFromStorage<string | null>(ptrKey, null) : null
+  })
+  const [careNetworksLoading, setCareNetworksLoading] = useState<boolean>(() =>
+    Boolean(!preview && userId && isSupabaseConfigured && userId !== 'demo-user-id'),
+  )
+  const [careNetworkMigrationNeeded, setCareNetworkMigrationNeeded] = useState(false)
+  const [incomingInvites, setIncomingInvites] = useState<CareNetworkInvitation[]>([])
 
-  // Persist changes only to the active authenticated user's isolated cache key
+  // Persist non-membership local state (own cache only, never shared network memberships)
   useEffect(() => {
     if (preview) return
     const key = getUserStorageKey(userId)
     if (key) {
-      saveToStorage(key, state)
+      saveToStorage(key, {
+        ...state,
+        pets: state.pets.filter((p) => !p.isShared),
+      })
     }
   }, [state, preview, userId])
+
+  const selectCareNetwork = useCallback(
+    (networkId: string) => {
+      setActiveNetworkId(networkId)
+      const ptrKey = getActiveNetworkPointerKey(userId)
+      if (ptrKey) {
+        saveToStorage(ptrKey, networkId)
+      }
+      const targetNet = careNetworks.find((n) => n.id === networkId)
+      if (targetNet && targetNet.petIds.length > 0) {
+        setState((prev) => {
+          if (prev.activePetId && targetNet.petIds.includes(prev.activePetId)) {
+            return prev
+          }
+          return {
+            ...prev,
+            activePetId: targetNet.petIds[0],
+          }
+        })
+      }
+    },
+    [careNetworks, userId],
+  )
+
+  const refreshCareNetwork = useCallback(async () => {
+    if (preview || !userId) {
+      setCareNetworksLoading(false)
+      return
+    }
+
+    if (isCloudUser) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setCareNetworksLoading(false)
+        return
+      }
+      try {
+        const [
+          dbPets,
+          dbFeedings,
+          dbFoods,
+          dbWater,
+          dbWeight,
+          dbTasks,
+          dbHousehold,
+          networkBundle,
+        ] = await Promise.all([
+          supabaseDb.getPets(userId),
+          supabaseDb.getFeedings(userId),
+          supabaseDb.getFoods(userId),
+          supabaseDb.getHydrationLogs(userId),
+          supabaseDb.getWeightLogs(userId),
+          supabaseDb.getCareTasks(userId),
+          supabaseDb.getHouseholdMembers(userId),
+          supabaseDb.getCareNetworksBundle(userId, userEmail),
+        ])
+
+        const ownerMember: HouseholdMember = {
+          id: 'owner',
+          name: userFullName || 'Me',
+          color: '#44632f',
+          isOwner: true,
+          role: 'owner',
+          email: userEmail || undefined,
+          status: 'active',
+        }
+
+        const mergedPets = dedupePetsById(dbPets)
+
+        setVerifiedCloudFoods(dbFoods.filter((f) => f.verified))
+        setCareNetworks(networkBundle.networks)
+        setIncomingInvites(networkBundle.incomingInvites)
+        setCareNetworkMigrationNeeded(networkBundle.migrationNeeded)
+
+        setActiveNetworkId((prevId) => {
+          const validPrev =
+            prevId && networkBundle.networks.some((n) => n.id === prevId)
+              ? prevId
+              : networkBundle.networks[0]?.id ?? null
+          const ptrKey = getActiveNetworkPointerKey(userId)
+          if (ptrKey) {
+            saveToStorage(ptrKey, validPrev)
+          }
+          return validPrev
+        })
+
+        setState((prev) => ({
+          ...prev,
+          pets: mergedPets,
+          activePetId:
+            mergedPets.some((p) => p.id === prev.activePetId)
+              ? prev.activePetId
+              : mergedPets[0]?.id ?? null,
+          feedingLog: dbFeedings,
+          customFoods: dbFoods.filter((f) => f.isCustom),
+          waterLogs: dbWater,
+          weightLogs: dbWeight,
+          tasks: dbTasks,
+          household: [ownerMember, ...dbHousehold.filter((h) => !h.isOwner)],
+        }))
+        setCareNetworksLoading(false)
+        return
+      } catch (err) {
+        console.warn('Supabase sync warning:', err)
+        setCareNetworksLoading(false)
+        return
+      }
+    }
+
+    // Local development / demo mode (non-Supabase)
+    try {
+      const [backendPets, backendHousehold, backendTasks, backendFeedings] = await Promise.all([
+        api.getPets().catch(() => [] as Pet[]),
+        api.getHousehold().catch(() => [] as HouseholdMember[]),
+        api.getTasks().catch(() => [] as ScheduleTask[]),
+        api.getFeedings().catch(() => [] as FeedingEntry[]),
+      ])
+
+      setState((prev) => {
+        const ownPets = prev.pets.filter((p) => !p.isShared)
+        const mergedPets = dedupePetsById(ownPets.length > 0 ? ownPets : backendPets)
+        const activePetId =
+          mergedPets.some((p) => p.id === prev.activePetId)
+            ? prev.activePetId
+            : mergedPets[0]?.id || null
+
+        return {
+          ...prev,
+          pets: mergedPets,
+          activePetId,
+          household:
+            prev.household.length > 1
+              ? prev.household
+              : backendHousehold.length > 0
+                ? backendHousehold
+                : prev.household,
+          tasks:
+            prev.tasks.length > 0
+              ? prev.tasks
+              : backendTasks.length > 0
+                ? backendTasks
+                : prev.tasks,
+          feedingLog:
+            prev.feedingLog.length > 0
+              ? prev.feedingLog
+              : backendFeedings.length > 0
+                ? backendFeedings
+                : prev.feedingLog,
+        }
+      })
+    } catch {
+      // Ignore fallback errors
+    } finally {
+      setCareNetworksLoading(false)
+    }
+  }, [isCloudUser, preview, userEmail, userFullName, userId])
 
   // Fetch initial state for this mounted user session
   useEffect(() => {
     if (preview || !userId) return
-    let cancelled = false
-
-    async function syncData() {
-      // 1. Single source of truth: Supabase PostgreSQL for authenticated users
-      if (isCloudUser && userId) {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) return
-        try {
-          const [dbPets, dbFeedings, dbFoods, dbWater, dbWeight, dbTasks, dbHousehold] = await Promise.all([
-            supabaseDb.getPets(userId),
-            supabaseDb.getFeedings(userId),
-            supabaseDb.getFoods(userId),
-            supabaseDb.getHydrationLogs(userId),
-            supabaseDb.getWeightLogs(userId),
-            supabaseDb.getCareTasks(userId),
-            supabaseDb.getHouseholdMembers(userId),
-          ])
-
-          if (cancelled) return
-
-          const ownerMember: HouseholdMember = {
-            id: 'owner',
-            name: userFullName || 'Me',
-            color: '#44632f',
-            isOwner: true,
-            role: 'owner',
-            status: 'active',
-          }
-
-          setVerifiedCloudFoods(dbFoods.filter((f) => f.verified))
-          setState((prev) => ({
-            ...prev,
-            pets: dbPets,
-            activePetId:
-              dbPets.some((p) => p.id === prev.activePetId)
-                ? prev.activePetId
-                : dbPets[0]?.id ?? null,
-            feedingLog: dbFeedings,
-            customFoods: dbFoods.filter((f) => f.isCustom),
-            waterLogs: dbWater,
-            weightLogs: dbWeight,
-            tasks: dbTasks,
-            household:
-              dbHousehold.length > 0
-                ? [ownerMember, ...dbHousehold.filter((h) => !h.isOwner)]
-                : [ownerMember],
-          }))
-          return
-        } catch (err) {
-          console.warn('Supabase initial fetch fallback to user local cache:', err)
-          return
-        }
-      }
-
-      // 2. Fallback to Express backend strictly for offline/demo mode
-      try {
-        const [backendPets, backendHousehold, backendTasks, backendFeedings] = await Promise.all([
-          api.getPets().catch(() => [] as Pet[]),
-          api.getHousehold().catch(() => [] as HouseholdMember[]),
-          api.getTasks().catch(() => [] as ScheduleTask[]),
-          api.getFeedings().catch(() => [] as FeedingEntry[]),
-        ])
-        if (cancelled) return
-
-        setState((prev) => {
-          const hasLocalPets = prev.pets.length > 0
-          const mergedPets = hasLocalPets ? prev.pets : backendPets.length > 0 ? backendPets : prev.pets
-          const activePetId = prev.activePetId || mergedPets[0]?.id || null
-
-          return {
-            ...prev,
-            pets: mergedPets,
-            activePetId,
-            household:
-              prev.household.length > 1
-                ? prev.household
-                : backendHousehold.length > 0
-                  ? backendHousehold
-                  : prev.household,
-            tasks:
-              prev.tasks.length > 0
-                ? prev.tasks
-                : backendTasks.length > 0
-                  ? backendTasks
-                  : prev.tasks,
-            feedingLog:
-              prev.feedingLog.length > 0
-                ? prev.feedingLog
-                : backendFeedings.length > 0
-                  ? backendFeedings
-                  : prev.feedingLog,
-          }
-        })
-      } catch {
-        // Fallback to local storage state seamlessly
-      }
-    }
-
-    syncData()
+    const timer = window.setTimeout(() => {
+      void refreshCareNetwork()
+    }, 0)
     return () => {
-      cancelled = true
+      window.clearTimeout(timer)
     }
-  }, [isCloudUser, userId, userFullName, preview])
+  }, [preview, userId, refreshCareNetwork])
+
+  const activeNetwork =
+    careNetworks.find((n) => n.id === activeNetworkId) ??
+    careNetworks[0] ??
+    null
+
+  // Keep `household` selector list aligned with the active Care Network's active members
+  const effectiveHousehold: HouseholdMember[] = activeNetwork
+    ? activeNetwork.members
+        .filter((m) => m.status === 'active')
+        .map((m) => ({
+          id: m.id,
+          name: m.name,
+          color: m.color,
+          isOwner: m.isOwner,
+          role: m.role,
+          memberType: m.memberType,
+          email: m.email,
+          status: 'active',
+          avatarUrl: m.avatarUrl,
+        }))
+    : state.household
 
   const activePet =
     state.pets.find((p) => p.id === state.activePetId) ?? state.pets[0] ?? null
+
+  const canEditPet = useCallback((pet?: Pet | null): boolean => {
+    if (!pet) return false
+    const role = pet.accessRole || (pet.isShared ? 'member' : 'owner')
+    return ROLE_META[role]?.canEditPets ?? false
+  }, [])
+
+  const canDeletePet = useCallback((pet?: Pet | null): boolean => {
+    if (!pet) return false
+    const role = pet.accessRole || (pet.isShared ? 'member' : 'owner')
+    return ROLE_META[role]?.canDeletePets ?? false
+  }, [])
+
+  const canManageSchedules = useCallback((pet?: Pet | null): boolean => {
+    if (!pet) return true
+    const role = pet.accessRole || (pet.isShared ? 'member' : 'owner')
+    return ROLE_META[role]?.canManageSchedules ?? false
+  }, [])
+
+  const canLogCareForPet = useCallback((pet?: Pet | null): boolean => {
+    if (!pet) return false
+    const role = pet.accessRole || (pet.isShared ? 'member' : 'owner')
+    return ROLE_META[role]?.canLogCare ?? true
+  }, [])
 
   // ── Pet actions ──
   const addPet = useCallback(
@@ -374,22 +590,44 @@ function AppProviderInner({
         ),
         waterGoal: calculateWaterGoal(data.weight),
         createdAt: new Date().toISOString(),
+        ownerId: userId ?? undefined,
+        isShared: false,
+        accessRole: 'owner',
+        networkIds: activeNetwork ? [activeNetwork.id] : [],
       }
 
       setState((s) => ({
         ...s,
-        pets: [...s.pets, pet],
+        pets: dedupePetsById([...s.pets, pet]),
         activePetId: s.pets.length === 0 ? pet.id : s.activePetId,
       }))
 
       if (isCloudUser && userId) {
-        supabaseDb.createPet(userId, pet).then((created) => {
+        supabaseDb.createPet(userId, pet).then(async (created) => {
           if (created) {
-            setState((s) => ({
-              ...s,
-              pets: s.pets.map((p) => (p.id === pet.id ? created : p)),
-              activePetId: s.activePetId === pet.id ? created.id : s.activePetId,
-            }))
+            if (
+              activeNetwork &&
+              (activeNetwork.myRole === 'owner' || activeNetwork.myRole === 'admin')
+            ) {
+              await supabaseDb.connectPetToNetwork(
+                activeNetwork.id,
+                created.id,
+                userId,
+              )
+              void refreshCareNetwork()
+            } else {
+              setState((s) => ({
+                ...s,
+                pets: dedupePetsById(
+                  s.pets.map((p) =>
+                    p.id === pet.id
+                      ? { ...created, accessRole: 'owner', isShared: false }
+                      : p,
+                  ),
+                ),
+                activePetId: s.activePetId === pet.id ? created.id : s.activePetId,
+              }))
+            }
           }
         }).catch(() => {})
       } else {
@@ -398,12 +636,13 @@ function AppProviderInner({
 
       return pet
     },
-    [isCloudUser, userId],
+    [isCloudUser, userId, activeNetwork, refreshCareNetwork],
   )
 
   const updatePet = useCallback(
     (id: string, data: Partial<Pet>) => {
       const existingPet = state.pets.find((p) => p.id === id)
+      if (existingPet && !canEditPet(existingPet)) return
       const nextPayload: Partial<Pet> = { ...data }
 
       if (
@@ -434,11 +673,14 @@ function AppProviderInner({
         api.updatePet(id, nextPayload).catch(() => {})
       }
     },
-    [state.pets, isCloudUser],
+    [state.pets, isCloudUser, canEditPet],
   )
 
   const removePet = useCallback(
     (id: string) => {
+      const existingPet = state.pets.find((p) => p.id === id)
+      if (existingPet && !canDeletePet(existingPet)) return
+
       setState((s) => {
         const remaining = s.pets.filter((p) => p.id !== id)
         return {
@@ -458,7 +700,7 @@ function AppProviderInner({
         api.deletePet(id).catch(() => {})
       }
     },
-    [isCloudUser],
+    [state.pets, isCloudUser, canDeletePet],
   )
 
   const setActivePet = useCallback((id: string) => {
@@ -665,7 +907,7 @@ function AppProviderInner({
           }
         }).catch(() => {})
 
-        if (targetPet) {
+        if (targetPet && canEditPet(targetPet)) {
           supabaseDb
             .updatePet(petId, {
               weight,
@@ -678,7 +920,7 @@ function AppProviderInner({
         api.logWeight(petId, weight, notes, logDate).catch(() => {})
       }
     },
-    [state.pets, isCloudUser, userId],
+    [state.pets, isCloudUser, userId, canEditPet],
   )
 
   const removeWeightLog = useCallback(
@@ -813,7 +1055,446 @@ function AppProviderInner({
     [state.tasks],
   )
 
-  // ── Household actions ──
+  // ── Care Network actions ──
+  const createCareNetwork = useCallback(
+    async (input: {
+      name: string
+      description?: string
+      connectExistingPets?: boolean
+    }): Promise<{
+      ok: boolean
+      networkId?: string
+      inviteCode?: string
+      name?: string
+      message?: string
+    }> => {
+      if (!userId) {
+        return { ok: false, message: 'Please sign in to create a Care Network.' }
+      }
+
+      if (isCloudUser) {
+        const res = await supabaseDb.createCareNetwork(input)
+        if (res.migrationNeeded) {
+          setCareNetworkMigrationNeeded(true)
+        }
+        if (res.ok) {
+          await refreshCareNetwork()
+          if (res.networkId) {
+            setActiveNetworkId(res.networkId)
+            const ptrKey = getActiveNetworkPointerKey(userId)
+            if (ptrKey) saveToStorage(ptrKey, res.networkId)
+          }
+        }
+        return res
+      }
+
+      // Demo / non-Supabase fallback
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+      const bytes = new Uint8Array(8)
+      crypto.getRandomValues(bytes)
+      let code = 'ANM-'
+      for (let i = 0; i < 8; i++) {
+        if (i === 4) code += '-'
+        code += alphabet[bytes[i] % 32]
+      }
+      const newNet: CareNetwork = {
+        id: generateId(),
+        name: input.name.trim(),
+        description: input.description?.trim() || undefined,
+        ownerId: userId,
+        ownerName: userFullName || 'Network Owner',
+        inviteCode: code,
+        inviteCodeStatus: 'active',
+        avatarColor: '#164040',
+        myRole: 'owner',
+        memberCount: 1,
+        petCount: input.connectExistingPets ? state.pets.length : 0,
+        members: [
+          {
+            id: generateId(),
+            networkId: 'demo',
+            userId,
+            name: userFullName || 'Network Owner',
+            email: userEmail || undefined,
+            color: '#44632f',
+            role: 'owner',
+            memberType: 'family_member',
+            status: 'active',
+            isOwner: true,
+          },
+        ],
+        petIds: input.connectExistingPets ? state.pets.map((p) => p.id) : [],
+        createdAt: new Date().toISOString(),
+      }
+      setCareNetworks((prev) => [...prev, newNet])
+      setActiveNetworkId(newNet.id)
+      return {
+        ok: true,
+        networkId: newNet.id,
+        name: newNet.name,
+        inviteCode: code,
+      }
+    },
+    [userId, isCloudUser, refreshCareNetwork, userFullName, userEmail, state.pets],
+  )
+
+  const joinCareNetworkByCode = useCallback(
+    async (
+      code: string,
+    ): Promise<{
+      ok: boolean
+      reason?: string
+      networkId?: string
+      networkName?: string
+      message?: string
+    }> => {
+      if (!userId) {
+        return { ok: false, message: 'Please sign in before joining a Care Network.' }
+      }
+
+      if (isCloudUser) {
+        const res = await supabaseDb.joinCareNetworkByCode(code)
+        if (res.migrationNeeded) {
+          setCareNetworkMigrationNeeded(true)
+        }
+        if (res.ok) {
+          await refreshCareNetwork()
+          if (res.networkId) {
+            setActiveNetworkId(res.networkId)
+            const ptrKey = getActiveNetworkPointerKey(userId)
+            if (ptrKey) saveToStorage(ptrKey, res.networkId)
+          }
+        }
+        return res
+      }
+
+      const existing = careNetworks.find(
+        (n) =>
+          n.inviteCode &&
+          n.inviteCodeStatus === 'active' &&
+          n.inviteCode.toUpperCase() === code.trim().toUpperCase(),
+      )
+      if (existing) {
+        return {
+          ok: false,
+          reason: 'already_member',
+          networkId: existing.id,
+          networkName: existing.name,
+          message: `You are already a member of "${existing.name}".`,
+        }
+      }
+
+      return {
+        ok: false,
+        reason: 'invalid_code',
+        message: 'Invitation code not found. Please check the code and try again.',
+      }
+    },
+    [userId, isCloudUser, refreshCareNetwork, careNetworks],
+  )
+
+  const regenerateNetworkCode = useCallback(
+    async (
+      networkId: string,
+    ): Promise<{ ok: boolean; inviteCode?: string; message?: string }> => {
+      if (isCloudUser) {
+        const res = await supabaseDb.regenerateCareNetworkCode(networkId)
+        if (res.ok) {
+          await refreshCareNetwork()
+        }
+        return res
+      }
+
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+      const bytes = new Uint8Array(8)
+      crypto.getRandomValues(bytes)
+      let code = 'ANM-'
+      for (let i = 0; i < 8; i++) {
+        if (i === 4) code += '-'
+        code += alphabet[bytes[i] % 32]
+      }
+      setCareNetworks((prev) =>
+        prev.map((n) =>
+          n.id === networkId
+            ? { ...n, inviteCode: code, inviteCodeStatus: 'active' }
+            : n,
+        ),
+      )
+      return { ok: true, inviteCode: code }
+    },
+    [isCloudUser, refreshCareNetwork],
+  )
+
+  const revokeNetworkCode = useCallback(
+    async (networkId: string): Promise<{ ok: boolean; message?: string }> => {
+      if (isCloudUser) {
+        const res = await supabaseDb.revokeCareNetworkCode(networkId)
+        if (res.ok) {
+          await refreshCareNetwork()
+        }
+        return res
+      }
+
+      setCareNetworks((prev) =>
+        prev.map((n) =>
+          n.id === networkId
+            ? { ...n, inviteCode: null, inviteCodeStatus: 'revoked' }
+            : n,
+        ),
+      )
+      return { ok: true }
+    },
+    [isCloudUser, refreshCareNetwork],
+  )
+
+  const updateCareNetworkDetails = useCallback(
+    async (
+      networkId: string,
+      updates: { name?: string; description?: string },
+    ): Promise<boolean> => {
+      if (isCloudUser) {
+        const ok = await supabaseDb.updateCareNetwork(networkId, updates)
+        if (ok) {
+          await refreshCareNetwork()
+        }
+        return ok
+      }
+
+      setCareNetworks((prev) =>
+        prev.map((n) =>
+          n.id === networkId
+            ? {
+                ...n,
+                name: updates.name !== undefined ? updates.name.trim() : n.name,
+                description:
+                  updates.description !== undefined
+                    ? updates.description.trim() || undefined
+                    : n.description,
+              }
+            : n,
+        ),
+      )
+      return true
+    },
+    [isCloudUser, refreshCareNetwork],
+  )
+
+  const deleteCareNetwork = useCallback(
+    async (networkId: string): Promise<boolean> => {
+      if (isCloudUser) {
+        const ok = await supabaseDb.deleteCareNetwork(networkId)
+        if (ok) {
+          await refreshCareNetwork()
+        }
+        return ok
+      }
+
+      setCareNetworks((prev) => prev.filter((n) => n.id !== networkId))
+      return true
+    },
+    [isCloudUser, refreshCareNetwork],
+  )
+
+  const inviteNetworkMember = useCallback(
+    async (input: {
+      networkId: string
+      email: string
+      name?: string
+      role: Exclude<CareNetworkRole, 'owner'>
+      memberType: CareMemberType
+    }): Promise<{ ok: boolean; message?: string }> => {
+      if (!userId) {
+        return { ok: false, message: 'Please sign in first.' }
+      }
+      const colors = ['#44632f', '#164040', '#b5432f', '#8b6914', '#6b21a8', '#0e7490']
+      const targetNet = careNetworks.find((n) => n.id === input.networkId)
+      const color = colors[(targetNet?.members.length ?? 1) % colors.length]
+      const inviterName = userFullName || 'Network Owner'
+
+      if (isCloudUser) {
+        const res = await supabaseDb.inviteNetworkMember({
+          networkId: input.networkId,
+          email: input.email,
+          name: input.name,
+          role: input.role,
+          memberType: input.memberType,
+          color,
+          invitedByUserId: userId,
+          invitedByName: inviterName,
+        })
+        if (res.ok) {
+          await refreshCareNetwork()
+        }
+        return { ok: res.ok, message: res.message }
+      }
+
+      const cleanEmail = input.email.trim().toLowerCase()
+      setCareNetworks((prev) =>
+        prev.map((n) =>
+          n.id === input.networkId
+            ? {
+                ...n,
+                members: [
+                  ...n.members,
+                  {
+                    id: generateId(),
+                    networkId: n.id,
+                    name: input.name?.trim() || cleanEmail.split('@')[0],
+                    email: cleanEmail,
+                    color,
+                    role: input.role,
+                    memberType: input.memberType,
+                    status: 'invited',
+                    isOwner: false,
+                    invitedByName: inviterName,
+                    createdAt: new Date().toISOString(),
+                  },
+                ],
+              }
+            : n,
+        ),
+      )
+      return { ok: true }
+    },
+    [userId, careNetworks, userFullName, isCloudUser, refreshCareNetwork],
+  )
+
+  const updateNetworkMember = useCallback(
+    async (
+      memberId: string,
+      updates: {
+        role?: Exclude<CareNetworkRole, 'owner'>
+        memberType?: CareMemberType
+      },
+    ): Promise<boolean> => {
+      if (isCloudUser) {
+        const ok = await supabaseDb.updateNetworkMember(memberId, updates)
+        if (ok) {
+          await refreshCareNetwork()
+        }
+        return ok
+      }
+
+      setCareNetworks((prev) =>
+        prev.map((n) => ({
+          ...n,
+          members: n.members.map((m) =>
+            m.id === memberId && !m.isOwner ? { ...m, ...updates } : m,
+          ),
+        })),
+      )
+      return true
+    },
+    [isCloudUser, refreshCareNetwork],
+  )
+
+  const removeNetworkMember = useCallback(
+    async (memberId: string): Promise<boolean> => {
+      if (isCloudUser) {
+        const ok = await supabaseDb.removeNetworkMember(memberId)
+        if (ok) {
+          await refreshCareNetwork()
+        }
+        return ok
+      }
+
+      setCareNetworks((prev) =>
+        prev.map((n) => ({
+          ...n,
+          members: n.members.filter((m) => m.id !== memberId || m.isOwner),
+        })),
+      )
+      return true
+    },
+    [isCloudUser, refreshCareNetwork],
+  )
+
+  const acceptIncomingInvite = useCallback(
+    async (
+      inviteId: string,
+    ): Promise<{ ok: boolean; networkId?: string; message: string }> => {
+      if (!userId) {
+        return { ok: false, message: 'Please sign in first.' }
+      }
+      if (isCloudUser) {
+        const res = await supabaseDb.acceptNetworkInvite(inviteId)
+        if (res.ok) {
+          await refreshCareNetwork()
+          if (res.networkId) {
+            setActiveNetworkId(res.networkId)
+            const ptrKey = getActiveNetworkPointerKey(userId)
+            if (ptrKey) saveToStorage(ptrKey, res.networkId)
+          }
+          return {
+            ok: true,
+            networkId: res.networkId,
+            message: `Joined "${res.networkName || 'Care Network'}"!`,
+          }
+        }
+        return {
+          ok: false,
+          message: res.message || 'Unable to accept Member Invitation.',
+        }
+      }
+      return { ok: false, message: 'Supabase connection required.' }
+    },
+    [userId, isCloudUser, refreshCareNetwork],
+  )
+
+  const declineIncomingInvite = useCallback(
+    async (inviteId: string): Promise<void> => {
+      if (isCloudUser) {
+        await supabaseDb.declineNetworkInvite(inviteId)
+      }
+      setIncomingInvites((prev) => prev.filter((inv) => inv.id !== inviteId))
+    },
+    [isCloudUser],
+  )
+
+  const leaveCareNetwork = useCallback(
+    async (networkId: string): Promise<boolean> => {
+      const targetNet = careNetworks.find((n) => n.id === networkId)
+      const myMemberRow = targetNet?.members.find(
+        (m) => m.userId === userId && !m.isOwner,
+      )
+      if (!myMemberRow) return false
+
+      if (isCloudUser) {
+        const ok = await supabaseDb.removeNetworkMember(myMemberRow.id)
+        if (ok) {
+          await refreshCareNetwork()
+        }
+        return ok
+      }
+
+      setCareNetworks((prev) => prev.filter((n) => n.id !== networkId))
+      return true
+    },
+    [careNetworks, userId, isCloudUser, refreshCareNetwork],
+  )
+
+  const syncNetworkPets = useCallback(
+    async (networkId: string, petIds: string[]): Promise<boolean> => {
+      if (!userId) return false
+      if (isCloudUser) {
+        const ok = await supabaseDb.setNetworkPets(networkId, petIds, userId)
+        if (ok) {
+          await refreshCareNetwork()
+        }
+        return ok
+      }
+
+      setCareNetworks((prev) =>
+        prev.map((n) =>
+          n.id === networkId ? { ...n, petIds, petCount: petIds.length } : n,
+        ),
+      )
+      return true
+    },
+    [userId, isCloudUser, refreshCareNetwork],
+  )
+
+  // Legacy addMember / removeMember compatibility
   const addMember = useCallback(
     (
       name: string,
@@ -831,7 +1512,7 @@ function AppProviderInner({
         name,
         color: memberColor,
         isOwner: false,
-        role: options?.role || 'caregiver',
+        role: options?.role || 'member',
         email: options?.email,
         status: options?.status || 'active',
         avatarUrl: options?.avatarUrl,
@@ -867,14 +1548,8 @@ function AppProviderInner({
         ...s,
         household: s.household.filter((m) => m.id !== id || m.isOwner),
       }))
-
-      if (isCloudUser) {
-        supabaseDb.removeHouseholdMember(id).catch(() => {})
-      } else {
-        api.deleteHouseholdMember(id).catch(() => {})
-      }
     },
-    [isCloudUser],
+    [],
   )
 
   // ── Custom food actions ──
@@ -1060,6 +1735,7 @@ function AppProviderInner({
     <AppContext.Provider
       value={{
         ...state,
+        household: effectiveHousehold,
         activePet,
         addPet,
         updatePet,
@@ -1082,8 +1758,33 @@ function AppProviderInner({
         snoozeTask,
         removeTask,
         getPendingTasks,
+        careNetworks,
+        activeNetworkId,
+        activeNetwork,
+        careNetworksLoading,
+        careNetworkMigrationNeeded,
+        incomingInvites,
+        selectCareNetwork,
+        createCareNetwork,
+        joinCareNetworkByCode,
+        regenerateNetworkCode,
+        revokeNetworkCode,
+        updateCareNetworkDetails,
+        deleteCareNetwork,
+        inviteNetworkMember,
+        updateNetworkMember,
+        removeNetworkMember,
+        acceptIncomingInvite,
+        declineIncomingInvite,
+        leaveCareNetwork,
+        syncNetworkPets,
+        refreshCareNetwork,
         addMember,
         removeMember,
+        canEditPet,
+        canDeletePet,
+        canManageSchedules,
+        canLogCareForPet,
         addCustomFood,
         updateCustomFood,
         removeCustomFood,

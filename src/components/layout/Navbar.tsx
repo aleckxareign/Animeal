@@ -98,8 +98,9 @@ export default function Navbar() {
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false)
 
   const { isLoggedIn, user, logout } = useAuth()
-  const { activePet } = useApp()
+  const { activePet, incomingInvites } = useApp()
   const { theme, toggleTheme } = useTheme()
+  const pendingInviteCount = incomingInvites.length
 
   const closeAll = () => {
     clearCloseTimeout()
@@ -165,9 +166,18 @@ export default function Navbar() {
             </li>
 
             <li id="tour-household">
-              <NavLink to="/household" className={desktopLinkClass}>
+              <NavLink
+                to="/care-network"
+                className={desktopLinkClass}
+                title="A shared space where everyone involved in a pet's well-being can coordinate care, manage responsibilities, and stay updated."
+              >
                 <Users className="size-3.5 text-brand-accent" strokeWidth={2} />
-                <span>Household</span>
+                <span>Care Network</span>
+                {pendingInviteCount > 0 && (
+                  <span className="ml-0.5 inline-flex min-w-4.5 h-4.5 items-center justify-center rounded-full bg-brand-alert px-1 text-[10px] font-extrabold text-white shadow-2xs">
+                    {pendingInviteCount}
+                  </span>
+                )}
               </NavLink>
             </li>
 
@@ -481,16 +491,23 @@ export default function Navbar() {
 
               <li>
                 <NavLink
-                  to="/household"
+                  to="/care-network"
                   onClick={closeAll}
                   className={({ isActive }) =>
-                    `flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 transition ${
+                    `flex items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 transition ${
                       isActive ? 'bg-brand-sage/12 text-brand-accent font-bold' : 'hover:bg-background/70'
                     }`
                   }
                 >
-                  <Users className="size-4 text-brand-accent" />
-                  <span>Shared Household</span>
+                  <span className="flex items-center gap-2.5">
+                    <Users className="size-4 text-brand-accent" />
+                    <span>Care Network</span>
+                  </span>
+                  {pendingInviteCount > 0 && (
+                    <span className="inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-brand-alert px-1.5 text-[11px] font-extrabold text-white">
+                      {pendingInviteCount}
+                    </span>
+                  )}
                 </NavLink>
               </li>
 

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Plus, Info, Edit3, Dog, Cat } from 'lucide-react'
+import { Plus, Info, Edit3, Dog, Cat, Users } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import PetAvatar from './PetAvatar'
 import type { Pet } from '../../types'
@@ -10,7 +10,7 @@ type PetSwitcherProps = {
 }
 
 export default function PetSwitcher({ onAddPet, onEditPet }: PetSwitcherProps) {
-  const { pets, activePet, setActivePet } = useApp()
+  const { pets, activePet, setActivePet, canEditPet } = useApp()
   const [showTooltip, setShowTooltip] = useState(false)
 
   if (pets.length === 0) return null
@@ -53,6 +53,18 @@ export default function PetSwitcher({ onAddPet, onEditPet }: PetSwitcherProps) {
                     <Dog className={`h-3 w-3 ${isActive ? 'text-brand-cream/80' : 'text-brand-accent'}`} />
                   ) : (
                     <Cat className={`h-3 w-3 ${isActive ? 'text-brand-cream/80' : 'text-brand-accent'}`} />
+                  )}
+                  {pet.isShared && (
+                    <span
+                      className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wide ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-brand-sage/15 text-brand-accent'
+                      }`}
+                    >
+                      <Users className="size-2.5" />
+                      Shared
+                    </span>
                   )}
                 </div>
                 <div className={`text-[11px] ${isActive ? 'text-brand-cream/70' : 'text-foreground/50'}`}>
@@ -98,6 +110,12 @@ export default function PetSwitcher({ onAddPet, onEditPet }: PetSwitcherProps) {
                 <span className="rounded-full bg-background px-2 py-0.5 text-[11px] font-medium text-foreground/70">
                   {activePet.neutered ? 'Kapon / Neutered' : 'Intact'}
                 </span>
+                {activePet.isShared && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-teal-500/12 px-2.5 py-0.5 text-[11px] font-bold text-[#164040] dark:text-teal-300">
+                    <Users className="size-3" />
+                    Shared · {activePet.ownerName || 'Care Network'}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-foreground/60 mt-0.5">
                 {activePet.breed} • {formatPetAge(activePet.age)} old • {activePet.weight} kg
@@ -139,14 +157,16 @@ export default function PetSwitcher({ onAddPet, onEditPet }: PetSwitcherProps) {
               )}
             </div>
 
-            {/* Edit Pet Button */}
-            <button
-              onClick={() => onEditPet(activePet)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-foreground/15 px-3 py-2 text-xs font-semibold text-foreground hover:bg-background transition"
-            >
-              <Edit3 className="h-3.5 w-3.5 text-foreground/60" />
-              <span>Edit</span>
-            </button>
+            {/* Edit Pet Button (Owner & Co-Owner/Admin only) */}
+            {canEditPet(activePet) && (
+              <button
+                onClick={() => onEditPet(activePet)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-foreground/15 px-3 py-2 text-xs font-semibold text-foreground hover:bg-background transition"
+              >
+                <Edit3 className="h-3.5 w-3.5 text-foreground/60" />
+                <span>Edit</span>
+              </button>
+            )}
           </div>
         </div>
       )}

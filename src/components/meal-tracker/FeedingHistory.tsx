@@ -22,8 +22,9 @@ type FeedingHistoryProps = {
 }
 
 export default function FeedingHistory({ pet, onOpenFeedModal }: FeedingHistoryProps) {
-  const { feedingLog, undoFeeding, household } = useApp()
+  const { feedingLog, undoFeeding, household, canLogCareForPet } = useApp()
   const { addToast } = useToast()
+  const canLogCare = canLogCareForPet(pet)
 
   const [activeTab, setActiveTab] = useState<'today' | 'past'>('today')
 
@@ -66,7 +67,7 @@ export default function FeedingHistory({ pet, onOpenFeedModal }: FeedingHistoryP
             Feeding Log & History
           </h3>
           <p className="text-xs text-foreground/60 mt-0.5">
-            Real-time meal entries logged by household members
+            Real-time meal entries logged by Care Network members
           </p>
         </div>
 
@@ -109,15 +110,19 @@ export default function FeedingHistory({ pet, onOpenFeedModal }: FeedingHistoryP
                 No meals logged yet today!
               </h4>
               <p className="mt-1 text-xs text-foreground/60 max-w-xs">
-                Has {pet.name} eaten yet? Tap below to record breakfast, dinner, or a healthy treat.
+                {canLogCare
+                  ? `Has ${pet.name} eaten yet? Tap below to record breakfast, dinner, or a healthy treat.`
+                  : `No meals have been recorded for ${pet.name} today yet.`}
               </p>
-              <button
-                onClick={onOpenFeedModal}
-                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-brand-sage px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-brand-sage/90 transition"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                Napakain ako
-              </button>
+              {canLogCare && (
+                <button
+                  onClick={onOpenFeedModal}
+                  className="mt-4 inline-flex items-center gap-2 rounded-xl bg-brand-sage px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-brand-sage/90 transition"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Napakain ako
+                </button>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-foreground/10">
@@ -175,14 +180,16 @@ export default function FeedingHistory({ pet, onOpenFeedModal }: FeedingHistoryP
                     </div>
 
                     {/* Undo button */}
-                    <button
-                      onClick={() => handleUndo(entry)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-foreground/15 px-2.5 py-1 text-xs font-semibold text-foreground/70 hover:bg-brand-alert/10 hover:border-brand-alert/30 hover:text-destructive transition"
-                      title="Undo this meal entry"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      <span>Undo</span>
-                    </button>
+                    {canLogCare && (
+                      <button
+                        onClick={() => handleUndo(entry)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-foreground/15 px-2.5 py-1 text-xs font-semibold text-foreground/70 hover:bg-brand-alert/10 hover:border-brand-alert/30 hover:text-destructive transition"
+                        title="Undo this meal entry"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>Undo</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}

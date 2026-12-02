@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
+import { normalizeInvitationCode } from '../utils/care-network'
 import type {
   Pet,
   FeedingEntry,
@@ -8,8 +9,58 @@ import type {
   ScheduleTask,
   PortionUnit,
   HouseholdMember,
+  CareNetwork,
+  CareNetworkMember,
+  CareNetworkInvitation,
+  CareNetworkRole,
+  CareMemberType,
   Vet,
 } from '../types'
+
+async function careNetworkBackendBridge<T>(
+  endpoint: string,
+  options: RequestInit = {},
+): Promise<T | null> {
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession()
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(session?.access_token
+        ? { Authorization: `Bearer ${session.access_token}` }
+        : {}),
+    }
+    const res = await fetch(`/api/care-networks${endpoint}`, {
+      ...options,
+      headers: {
+        ...headers,
+        ...((options.headers as Record<string, string>) || {}),
+      },
+    })
+    const json = await res.json().catch(() => null)
+    return json as T | null
+  } catch {
+    return null
+  }
+}
+
+function isMissingCareNetworkSchemaError(err: {
+  code?: string
+  message?: string
+} | null): boolean {
+  if (!err) return false
+  const code = err.code || ''
+  const msg = err.message || ''
+  return (
+    code === 'PGRST205' ||
+    code === 'PGRST202' ||
+    code === '42P01' ||
+    /care_networks|care_network_members|care_network_pets|create_care_network|join_care_network_by_code|regenerate_care_network_code|revoke_care_network_code|accept_care_network_invite/i.test(
+      msg,
+    )
+  )
+}
 
 /**
  * Type-safe, high-performance database service mapping Supabase PostgreSQL tables
@@ -27,31 +78,156 @@ export const supabaseDb = {
       const { data, error } = await supabase
         .from('pets')
         .select('*')
-        .eq('user_id', userId)
         .order('created_at', { ascending: true })
 
       if (error) throw error
       if (!data) return []
 
-      return data.map((row) => ({
-        id: row.id,
-        name: row.name,
-        species: row.species,
-        breed: row.breed,
-        weight: Number(row.weight_kg),
-        age: Number(row.age_years),
-        neutered: Boolean(row.neutered),
-        sex: row.sex || 'unknown',
-        dietaryPreference: row.dietary_preference || 'any',
-        preferredFoods: row.preferred_foods || [],
-        avoidedFoods: row.avoided_foods || [],
-        lifeStage: row.life_stage,
-        avatarEmoji: row.avatar_emoji || (row.species === 'cat' ? '🐱' : '🐕'),
-        avatarUrl: row.avatar_url || undefined,
-        dailyCalorieTarget: Number(row.daily_rer_target),
-        waterGoal: Number(row.water_goal_ml),
-        createdAt: row.created_at,
-      }))
+      const roleRank: Record<CareNetworkRole, number> = {
+        owner: 4,
+        admin: 3,
+        member: 2,
+        viewer: 1,
+      }
+      const petRoleMap = new Map<string, CareNetworkRole>()
+      const petOwnerNameMap = new Map<string, string>()
+      const petNetworksMap = new Map<string, string[]>()
+
+      try {
+        const [{ data: netPets }, { data: myMemberships }, { data: networks }] =
+          await Promise.all([
+            supabase.from('care_network_pets').select('network_id, pet_id'),
+            supabase
+              .from('care_network_members')
+              .select('network_id, role')
+              .eq('user_id', userId)
+              .eq('status', 'active'),
+            supabase.from('care_networks').select('id, owner_id, owner_name'),
+          ])
+
+        const myRoleByNet = new Map<string, CareNetworkRole>()
+        const netOwnerNameByNet = new Map<string, string>()
+
+        if (networks) {
+          for (const n of networks) {
+            if (n.owner_id === userId) {
+              myRoleByNet.set(n.id, 'owner')
+            }
+            if (n.owner_name) {
+              netOwnerNameByNet.set(n.id, String(n.owner_name))
+            }
+          }
+        }
+
+        if (myMemberships) {
+          for (const m of myMemberships) {
+            const role: CareNetworkRole =
+              m.role === 'owner' ||
+              m.role === 'admin' ||
+              m.role === 'viewer'
+                ? m.role
+                : 'member'
+            const prev = myRoleByNet.get(m.network_id)
+            if (!prev || roleRank[role] > roleRank[prev]) {
+              myRoleByNet.set(m.network_id, role)
+            }
+          }
+        }
+
+        if (netPets) {
+          for (const link of netPets) {
+            const list = petNetworksMap.get(link.pet_id) || []
+            if (!list.includes(link.network_id)) {
+              list.push(link.network_id)
+              petNetworksMap.set(link.pet_id, list)
+            }
+
+            const roleInNet = myRoleByNet.get(link.network_id)
+            if (roleInNet) {
+              const existingRole = petRoleMap.get(link.pet_id)
+              if (!existingRole || roleRank[roleInNet] > roleRank[existingRole]) {
+                petRoleMap.set(link.pet_id, roleInNet)
+              }
+            }
+
+            const ownerLabel = netOwnerNameByNet.get(link.network_id)
+            if (ownerLabel && !petOwnerNameMap.has(link.pet_id)) {
+              petOwnerNameMap.set(link.pet_id, ownerLabel)
+            }
+          }
+        }
+      } catch {
+        // Safe fallback before Care Networks SQL migration is run
+      }
+
+      const sharedOwnerIds = Array.from(
+        new Set(
+          data
+            .map((r) => String(r.user_id || ''))
+            .filter((uid) => Boolean(uid) && uid !== userId),
+        ),
+      )
+      const ownerNameByOwner = new Map<string, string>()
+
+      if (sharedOwnerIds.length > 0) {
+        try {
+          const { data: ownerProfiles } = await supabase
+            .from('profiles')
+            .select('id, full_name')
+            .in('id', sharedOwnerIds)
+
+          if (ownerProfiles) {
+            for (const p of ownerProfiles) {
+              if (p.id && p.full_name) {
+                ownerNameByOwner.set(p.id, String(p.full_name))
+              }
+            }
+          }
+        } catch {
+          // Ignore profile lookup errors
+        }
+      }
+
+      const seenIds = new Set<string>()
+      const mappedPets: Pet[] = []
+
+      for (const row of data) {
+        if (!row.id || seenIds.has(row.id)) continue
+        seenIds.add(row.id)
+        const isShared = Boolean(row.user_id && row.user_id !== userId)
+        mappedPets.push({
+          id: row.id,
+          name: row.name,
+          species: row.species,
+          breed: row.breed,
+          weight: Number(row.weight_kg),
+          age: Number(row.age_years),
+          neutered: Boolean(row.neutered),
+          sex: row.sex || 'unknown',
+          dietaryPreference: row.dietary_preference || 'any',
+          preferredFoods: row.preferred_foods || [],
+          avoidedFoods: row.avoided_foods || [],
+          lifeStage: row.life_stage,
+          avatarEmoji: row.avatar_emoji || (row.species === 'cat' ? '🐱' : '🐕'),
+          avatarUrl: row.avatar_url || undefined,
+          dailyCalorieTarget: Number(row.daily_rer_target),
+          waterGoal: Number(row.water_goal_ml),
+          createdAt: row.created_at,
+          ownerId: row.user_id || userId,
+          isShared,
+          ownerName: isShared
+            ? petOwnerNameMap.get(row.id) ||
+              ownerNameByOwner.get(row.user_id) ||
+              'Care Network'
+            : undefined,
+          accessRole: isShared
+            ? petRoleMap.get(row.id) || 'member'
+            : 'owner',
+          networkIds: petNetworksMap.get(row.id) || [],
+        })
+      }
+
+      return mappedPets
     } catch (err) {
       console.error('Failed to load pets from Supabase:', err)
       return []
@@ -172,7 +348,6 @@ export const supabaseDb = {
       let query = supabase
         .from('feeding_logs')
         .select('*')
-        .eq('user_id', userId)
         .order('fed_at', { ascending: false })
         .limit(limit)
 
@@ -219,7 +394,6 @@ export const supabaseDb = {
       const { data, error } = await supabase
         .from('feeding_logs')
         .select('*')
-        .eq('user_id', userId)
         .eq('pet_id', petId)
         .gte('fed_at', startOfDay.toISOString())
         .order('fed_at', { ascending: false })
@@ -500,7 +674,6 @@ export const supabaseDb = {
       let query = supabase
         .from('hydration_logs')
         .select('*')
-        .eq('user_id', userId)
         .order('logged_at', { ascending: false })
         .limit(limit)
 
@@ -583,7 +756,6 @@ export const supabaseDb = {
       let query = supabase
         .from('weight_logs')
         .select('*')
-        .eq('user_id', userId)
         .order('logged_at', { ascending: true })
         .limit(limit)
 
@@ -667,7 +839,6 @@ export const supabaseDb = {
       let query = supabase
         .from('care_tasks')
         .select('*')
-        .eq('user_id', userId)
         .order('due_date', { ascending: true })
 
       if (petId) {
@@ -789,9 +960,797 @@ export const supabaseDb = {
   },
 
   // =========================================================================
-  // 7. SHARED HOUSEHOLD MEMBERS
+  // 7. MULTI-NETWORK CARE NETWORKS, MEMBERS & INVITATION CODES
   // =========================================================================
 
+  async getCareNetworksBundle(
+    userId: string,
+    userEmail?: string | null
+  ): Promise<{
+    networks: CareNetwork[]
+    incomingInvites: CareNetworkInvitation[]
+    migrationNeeded: boolean
+  }> {
+    if (!isSupabaseConfigured || !userId) {
+      return { networks: [], incomingInvites: [], migrationNeeded: false }
+    }
+
+    try {
+      const [netsRes, membersRes, netPetsRes] = await Promise.all([
+        supabase
+          .from('care_networks')
+          .select('*')
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('care_network_members')
+          .select('*')
+          .order('created_at', { ascending: true }),
+        supabase.from('care_network_pets').select('network_id, pet_id'),
+      ])
+
+      if (netsRes.error) {
+        if (isMissingCareNetworkSchemaError(netsRes.error)) {
+          const bridge = await careNetworkBackendBridge<{
+            networks?: CareNetwork[]
+            incomingInvites?: CareNetworkInvitation[]
+          }>('')
+          return {
+            networks: bridge?.networks || [],
+            incomingInvites: bridge?.incomingInvites || [],
+            migrationNeeded: true,
+          }
+        }
+        throw netsRes.error
+      }
+
+      const rawNetworks = netsRes.data || []
+      const rawMembers = membersRes.data || []
+      const rawNetPets = netPetsRes.data || []
+
+      const membersByNetwork = new Map<string, CareNetworkMember[]>()
+      for (const m of rawMembers) {
+        if (m.status === 'revoked') continue
+        const role: CareNetworkRole =
+          m.role === 'owner' ||
+          m.role === 'admin' ||
+          m.role === 'viewer'
+            ? m.role
+            : 'member'
+        const memberType: CareMemberType =
+          m.member_type === 'pet_sitter' ||
+          m.member_type === 'veterinarian' ||
+          m.member_type === 'vet_clinic' ||
+          m.member_type === 'groomer' ||
+          m.member_type === 'other_provider'
+            ? m.member_type
+            : 'family_member'
+
+        const mappedMember: CareNetworkMember = {
+          id: m.id,
+          networkId: m.network_id,
+          userId: m.user_id || undefined,
+          name: m.name || 'Member',
+          email: m.email || undefined,
+          avatarUrl: m.avatar_url || undefined,
+          color: m.color || '#44632f',
+          role,
+          memberType,
+          status: m.status === 'invited' ? 'invited' : 'active',
+          isOwner: role === 'owner',
+          invitedByName: m.invited_by_name || undefined,
+          createdAt: m.created_at || undefined,
+        }
+
+        const list = membersByNetwork.get(m.network_id) || []
+        list.push(mappedMember)
+        membersByNetwork.set(m.network_id, list)
+      }
+
+      const petIdsByNetwork = new Map<string, string[]>()
+      for (const np of rawNetPets) {
+        const list = petIdsByNetwork.get(np.network_id) || []
+        if (!list.includes(np.pet_id)) {
+          list.push(np.pet_id)
+          petIdsByNetwork.set(np.network_id, list)
+        }
+      }
+
+      const cleanEmail = userEmail?.trim().toLowerCase() || ''
+      const networks: CareNetwork[] = []
+      const incomingInvites: CareNetworkInvitation[] = []
+
+      for (const net of rawNetworks) {
+        const members = (membersByNetwork.get(net.id) || []).sort((a, b) => {
+          if (a.isOwner !== b.isOwner) return a.isOwner ? -1 : 1
+          if (a.status !== b.status) return a.status === 'active' ? -1 : 1
+          return a.name.localeCompare(b.name)
+        })
+
+        const myActiveRow = members.find(
+          (m) => m.status === 'active' && m.userId === userId,
+        )
+        const isOwner = net.owner_id === userId
+
+        if (isOwner || myActiveRow) {
+          const activeMembersCount = Math.max(
+            1,
+            members.filter((m) => m.status === 'active').length,
+          )
+          const petIds = petIdsByNetwork.get(net.id) || []
+
+          networks.push({
+            id: net.id,
+            name: net.name,
+            description: net.description || undefined,
+            ownerId: net.owner_id,
+            ownerName: net.owner_name || 'Network Owner',
+            inviteCode:
+              net.invite_code_status === 'active' && net.invite_code
+                ? String(net.invite_code)
+                : null,
+            inviteCodeStatus:
+              net.invite_code_status === 'revoked' ? 'revoked' : 'active',
+            inviteCodeExpiresAt: net.invite_code_expires_at || null,
+            avatarColor: net.avatar_color || '#164040',
+            myRole: isOwner ? 'owner' : myActiveRow?.role || 'member',
+            memberCount: activeMembersCount,
+            petCount: petIds.length,
+            members,
+            petIds,
+            createdAt: net.created_at,
+            updatedAt: net.updated_at || undefined,
+          })
+        } else if (cleanEmail) {
+          const pendingInvite = members.find(
+            (m) =>
+              m.status === 'invited' &&
+              m.email?.toLowerCase() === cleanEmail,
+          )
+          if (pendingInvite) {
+            incomingInvites.push({
+              id: pendingInvite.id,
+              networkId: net.id,
+              networkName: net.name,
+              ownerId: net.owner_id,
+              ownerName: net.owner_name || 'Network Owner',
+              email: pendingInvite.email,
+              role:
+                pendingInvite.role === 'owner' ? 'member' : pendingInvite.role,
+              memberType: pendingInvite.memberType,
+              invitedBy: pendingInvite.invitedByName || net.owner_name || 'Network Owner',
+              invitedAt: pendingInvite.createdAt || net.created_at,
+              status: 'pending',
+            })
+          }
+        }
+      }
+
+      return { networks, incomingInvites, migrationNeeded: false }
+    } catch (err) {
+      console.error('Failed to load Care Networks from Supabase:', err)
+      return { networks: [], incomingInvites: [], migrationNeeded: false }
+    }
+  },
+
+  async createCareNetwork(params: {
+    name: string
+    description?: string
+    connectExistingPets?: boolean
+  }): Promise<{
+    ok: boolean
+    networkId?: string
+    name?: string
+    inviteCode?: string
+    message?: string
+    migrationNeeded?: boolean
+  }> {
+    if (!isSupabaseConfigured) {
+      return { ok: false, message: 'Supabase connection is not configured.' }
+    }
+    try {
+      const { data, error } = await supabase.rpc('create_care_network', {
+        p_name: params.name.trim(),
+        p_description: params.description?.trim() || null,
+        p_connect_existing_pets: params.connectExistingPets ?? true,
+      })
+
+      if (error) {
+        if (isMissingCareNetworkSchemaError(error)) {
+          let petIds: string[] = []
+          if (params.connectExistingPets ?? true) {
+            const { data: myPets } = await supabase.from('pets').select('id')
+            petIds = (myPets || []).map((p) => String(p.id))
+          }
+          const bridge = await careNetworkBackendBridge<{
+            ok?: boolean
+            networkId?: string
+            name?: string
+            inviteCode?: string
+            message?: string
+          }>('', {
+            method: 'POST',
+            body: JSON.stringify({
+              name: params.name.trim(),
+              description: params.description?.trim() || undefined,
+              petIds,
+            }),
+          })
+          if (bridge) {
+            return {
+              ok: Boolean(bridge.ok),
+              networkId: bridge.networkId,
+              name: bridge.name,
+              inviteCode: bridge.inviteCode,
+              message: bridge.message,
+              migrationNeeded: true,
+            }
+          }
+          return {
+            ok: false,
+            migrationNeeded: true,
+            message:
+              'Database schema update needed: run supabase/schema.sql in your Supabase SQL Editor.',
+          }
+        }
+        return { ok: false, message: error.message }
+      }
+
+      const res = (data || {}) as Record<string, unknown>
+      if (!res.ok) {
+        return {
+          ok: false,
+          message:
+            typeof res.message === 'string'
+              ? res.message
+              : 'Could not create Care Network.',
+        }
+      }
+
+      return {
+        ok: true,
+        networkId: typeof res.network_id === 'string' ? res.network_id : undefined,
+        name: typeof res.name === 'string' ? res.name : params.name.trim(),
+        inviteCode:
+          typeof res.invite_code === 'string' ? res.invite_code : undefined,
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to create Care Network.',
+      }
+    }
+  },
+
+  async joinCareNetworkByCode(rawCode: string): Promise<{
+    ok: boolean
+    reason?: string
+    networkId?: string
+    networkName?: string
+    message?: string
+    migrationNeeded?: boolean
+  }> {
+    if (!isSupabaseConfigured) {
+      return { ok: false, message: 'Supabase connection is not configured.' }
+    }
+
+    const normalized = normalizeInvitationCode(rawCode)
+    try {
+      const { data, error } = await supabase.rpc('join_care_network_by_code', {
+        p_code: normalized,
+      })
+
+      if (error) {
+        if (isMissingCareNetworkSchemaError(error)) {
+          const bridge = await careNetworkBackendBridge<{
+            ok?: boolean
+            reason?: string
+            networkId?: string
+            networkName?: string
+            message?: string
+          }>('/join', {
+            method: 'POST',
+            body: JSON.stringify({ code: normalized }),
+          })
+          if (bridge) {
+            return {
+              ok: Boolean(bridge.ok),
+              reason: bridge.reason,
+              networkId: bridge.networkId,
+              networkName: bridge.networkName,
+              message: bridge.message,
+              migrationNeeded: true,
+            }
+          }
+          return {
+            ok: false,
+            migrationNeeded: true,
+            message:
+              'Database schema update needed: run supabase/schema.sql in your Supabase SQL Editor.',
+          }
+        }
+        return { ok: false, message: error.message }
+      }
+
+      const res = (data || {}) as Record<string, unknown>
+      return {
+        ok: Boolean(res.ok),
+        reason: typeof res.reason === 'string' ? res.reason : undefined,
+        networkId:
+          typeof res.network_id === 'string' ? res.network_id : undefined,
+        networkName:
+          typeof res.network_name === 'string' ? res.network_name : undefined,
+        message: typeof res.message === 'string' ? res.message : undefined,
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to join Care Network.',
+      }
+    }
+  },
+
+  async regenerateCareNetworkCode(networkId: string): Promise<{
+    ok: boolean
+    inviteCode?: string
+    message?: string
+  }> {
+    if (!isSupabaseConfigured || !networkId) {
+      return { ok: false, message: 'Invalid network.' }
+    }
+    try {
+      const { data, error } = await supabase.rpc('regenerate_care_network_code', {
+        p_network_id: networkId,
+      })
+      if (error) {
+        if (isMissingCareNetworkSchemaError(error)) {
+          const bridge = await careNetworkBackendBridge<{
+            ok?: boolean
+            inviteCode?: string
+            message?: string
+          }>(`/${encodeURIComponent(networkId)}/regenerate-code`, {
+            method: 'POST',
+          })
+          if (bridge) {
+            return {
+              ok: Boolean(bridge.ok),
+              inviteCode: bridge.inviteCode,
+              message: bridge.message,
+            }
+          }
+        }
+        return { ok: false, message: error.message }
+      }
+      const res = (data || {}) as Record<string, unknown>
+      if (!res.ok) {
+        return {
+          ok: false,
+          message:
+            typeof res.message === 'string'
+              ? res.message
+              : 'Unable to regenerate invitation code.',
+        }
+      }
+      return {
+        ok: true,
+        inviteCode:
+          typeof res.invite_code === 'string' ? res.invite_code : undefined,
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to regenerate code.',
+      }
+    }
+  },
+
+  async revokeCareNetworkCode(networkId: string): Promise<{
+    ok: boolean
+    message?: string
+  }> {
+    if (!isSupabaseConfigured || !networkId) {
+      return { ok: false, message: 'Invalid network.' }
+    }
+    try {
+      const { data, error } = await supabase.rpc('revoke_care_network_code', {
+        p_network_id: networkId,
+      })
+      if (error) {
+        if (isMissingCareNetworkSchemaError(error)) {
+          const bridge = await careNetworkBackendBridge<{
+            ok?: boolean
+            message?: string
+          }>(`/${encodeURIComponent(networkId)}/revoke-code`, {
+            method: 'POST',
+          })
+          if (bridge) return { ok: Boolean(bridge.ok), message: bridge.message }
+        }
+        return { ok: false, message: error.message }
+      }
+      const res = (data || {}) as Record<string, unknown>
+      if (!res.ok) {
+        return {
+          ok: false,
+          message:
+            typeof res.message === 'string'
+              ? res.message
+              : 'Unable to revoke invitation code.',
+        }
+      }
+      return { ok: true }
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to revoke code.',
+      }
+    }
+  },
+
+  async updateCareNetwork(
+    networkId: string,
+    updates: { name?: string; description?: string }
+  ): Promise<boolean> {
+    if (!isSupabaseConfigured || !networkId) return false
+    try {
+      const payload: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      }
+      if (updates.name !== undefined) payload.name = updates.name.trim()
+      if (updates.description !== undefined) {
+        payload.description = updates.description.trim() || null
+      }
+      const { error } = await supabase
+        .from('care_networks')
+        .update(payload)
+        .eq('id', networkId)
+      if (error && isMissingCareNetworkSchemaError(error)) {
+        const bridge = await careNetworkBackendBridge<{ ok?: boolean }>(
+          `/${encodeURIComponent(networkId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify(updates),
+          },
+        )
+        return Boolean(bridge?.ok)
+      }
+      return !error
+    } catch {
+      return false
+    }
+  },
+
+  async deleteCareNetwork(networkId: string): Promise<boolean> {
+    if (!isSupabaseConfigured || !networkId) return false
+    try {
+      const { error } = await supabase
+        .from('care_networks')
+        .delete()
+        .eq('id', networkId)
+      if (error && isMissingCareNetworkSchemaError(error)) {
+        const bridge = await careNetworkBackendBridge<{ ok?: boolean }>(
+          `/${encodeURIComponent(networkId)}`,
+          { method: 'DELETE' },
+        )
+        return Boolean(bridge?.ok)
+      }
+      return !error
+    } catch {
+      return false
+    }
+  },
+
+  async inviteNetworkMember(params: {
+    networkId: string
+    email: string
+    name?: string
+    role: Exclude<CareNetworkRole, 'owner'>
+    memberType: CareMemberType
+    color: string
+    invitedByUserId: string
+    invitedByName: string
+  }): Promise<{ ok: boolean; member?: CareNetworkMember; message?: string }> {
+    const cleanEmail = params.email.trim().toLowerCase()
+    if (!isSupabaseConfigured || !params.networkId || !cleanEmail) {
+      return { ok: false, message: 'Valid email and Care Network are required.' }
+    }
+
+    try {
+      // Check for duplicate active member or pending invitation on this network
+      const { data: existing, error: checkErr } = await supabase
+        .from('care_network_members')
+        .select('id, status')
+        .eq('network_id', params.networkId)
+        .ilike('email', cleanEmail)
+        .neq('status', 'revoked')
+
+      if (checkErr && isMissingCareNetworkSchemaError(checkErr)) {
+        const bridge = await careNetworkBackendBridge<{
+          ok?: boolean
+          member?: CareNetworkMember
+          message?: string
+        }>(`/${encodeURIComponent(params.networkId)}/members`, {
+          method: 'POST',
+          body: JSON.stringify({
+            email: cleanEmail,
+            name: params.name,
+            role: params.role,
+            memberType: params.memberType,
+          }),
+        })
+        return {
+          ok: Boolean(bridge?.ok),
+          member: bridge?.member,
+          message: bridge?.message,
+        }
+      }
+
+      if (existing && existing.length > 0) {
+        const isActive = existing.some((r) => r.status === 'active')
+        return {
+          ok: false,
+          message: isActive
+            ? `${cleanEmail} is already an active member of this Care Network.`
+            : `A pending Member Invitation has already been sent to ${cleanEmail}.`,
+        }
+      }
+
+      const displayName =
+        params.name?.trim() || cleanEmail.split('@')[0] || 'Member'
+
+      const { data, error } = await supabase
+        .from('care_network_members')
+        .insert({
+          network_id: params.networkId,
+          user_id: null,
+          name: displayName,
+          email: cleanEmail,
+          color: params.color,
+          role: params.role,
+          member_type: params.memberType,
+          status: 'invited',
+          invited_by: params.invitedByUserId,
+          invited_by_name: params.invitedByName,
+        })
+        .select()
+        .single()
+
+      if (error || !data) {
+        return {
+          ok: false,
+          message: error?.message || 'Could not send Member Invitation.',
+        }
+      }
+
+      return {
+        ok: true,
+        member: {
+          id: data.id,
+          networkId: data.network_id,
+          name: data.name,
+          email: data.email || cleanEmail,
+          color: data.color || params.color,
+          role: params.role,
+          memberType: params.memberType,
+          status: 'invited',
+          isOwner: false,
+          invitedByName: params.invitedByName,
+          createdAt: data.created_at || new Date().toISOString(),
+        },
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to invite member.',
+      }
+    }
+  },
+
+  async updateNetworkMember(
+    memberId: string,
+    updates: {
+      role?: Exclude<CareNetworkRole, 'owner'>
+      memberType?: CareMemberType
+    }
+  ): Promise<boolean> {
+    if (!isSupabaseConfigured || !memberId) return false
+    try {
+      const payload: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      }
+      if (updates.role !== undefined) payload.role = updates.role
+      if (updates.memberType !== undefined) {
+        payload.member_type = updates.memberType
+      }
+      const { error } = await supabase
+        .from('care_network_members')
+        .update(payload)
+        .eq('id', memberId)
+      if (error && isMissingCareNetworkSchemaError(error)) {
+        const bridge = await careNetworkBackendBridge<{ ok?: boolean }>(
+          `/members/${encodeURIComponent(memberId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify(updates),
+          },
+        )
+        return Boolean(bridge?.ok)
+      }
+      return !error
+    } catch {
+      return false
+    }
+  },
+
+  async removeNetworkMember(memberId: string): Promise<boolean> {
+    if (!isSupabaseConfigured || !memberId) return false
+    try {
+      const { error } = await supabase
+        .from('care_network_members')
+        .delete()
+        .eq('id', memberId)
+      if (error && isMissingCareNetworkSchemaError(error)) {
+        const bridge = await careNetworkBackendBridge<{ ok?: boolean }>(
+          `/members/${encodeURIComponent(memberId)}`,
+          { method: 'DELETE' },
+        )
+        return Boolean(bridge?.ok)
+      }
+      return !error
+    } catch {
+      return false
+    }
+  },
+
+  async acceptNetworkInvite(memberId: string): Promise<{
+    ok: boolean
+    networkId?: string
+    networkName?: string
+    message?: string
+  }> {
+    if (!isSupabaseConfigured || !memberId) {
+      return { ok: false, message: 'Invalid invitation.' }
+    }
+    try {
+      const { data, error } = await supabase.rpc('accept_care_network_invite', {
+        p_member_id: memberId,
+      })
+      if (error) {
+        if (isMissingCareNetworkSchemaError(error)) {
+          const bridge = await careNetworkBackendBridge<{
+            ok?: boolean
+            networkId?: string
+            networkName?: string
+            message?: string
+          }>(`/invites/${encodeURIComponent(memberId)}/accept`, {
+            method: 'POST',
+          })
+          if (bridge) {
+            return {
+              ok: Boolean(bridge.ok),
+              networkId: bridge.networkId,
+              networkName: bridge.networkName,
+              message: bridge.message,
+            }
+          }
+        }
+        return { ok: false, message: error.message }
+      }
+      const res = (data || {}) as Record<string, unknown>
+      return {
+        ok: Boolean(res.ok),
+        networkId:
+          typeof res.network_id === 'string' ? res.network_id : undefined,
+        networkName:
+          typeof res.network_name === 'string' ? res.network_name : undefined,
+        message: typeof res.message === 'string' ? res.message : undefined,
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to accept invitation.',
+      }
+    }
+  },
+
+  async declineNetworkInvite(memberId: string): Promise<boolean> {
+    if (!isSupabaseConfigured || !memberId) return false
+    try {
+      const { data, error } = await supabase.rpc('decline_care_network_invite', {
+        p_member_id: memberId,
+      })
+      if (error && isMissingCareNetworkSchemaError(error)) {
+        const bridge = await careNetworkBackendBridge<{ ok?: boolean }>(
+          `/members/${encodeURIComponent(memberId)}`,
+          { method: 'DELETE' },
+        )
+        return Boolean(bridge?.ok)
+      }
+      if (!error && typeof data === 'boolean') return data
+      return false
+    } catch {
+      return false
+    }
+  },
+
+  async setNetworkPets(
+    networkId: string,
+    petIds: string[],
+    sharedByUserId: string
+  ): Promise<boolean> {
+    if (!isSupabaseConfigured || !networkId) return false
+    try {
+      const { data: current, error: fetchErr } = await supabase
+        .from('care_network_pets')
+        .select('pet_id')
+        .eq('network_id', networkId)
+
+      if (fetchErr && isMissingCareNetworkSchemaError(fetchErr)) {
+        const bridge = await careNetworkBackendBridge<{ ok?: boolean }>(
+          `/${encodeURIComponent(networkId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ petIds }),
+          },
+        )
+        return Boolean(bridge?.ok)
+      }
+
+      const currentSet = new Set((current || []).map((r) => String(r.pet_id)))
+      const desiredSet = new Set(petIds)
+
+      const toAdd = petIds.filter((id) => !currentSet.has(id))
+      const toRemove = Array.from(currentSet).filter((id) => !desiredSet.has(id))
+
+      if (toRemove.length > 0) {
+        const { error: delErr } = await supabase
+          .from('care_network_pets')
+          .delete()
+          .eq('network_id', networkId)
+          .in('pet_id', toRemove)
+        if (delErr) throw delErr
+      }
+
+      if (toAdd.length > 0) {
+        const { error: insErr } = await supabase
+          .from('care_network_pets')
+          .insert(
+            toAdd.map((petId) => ({
+              network_id: networkId,
+              pet_id: petId,
+              shared_by: sharedByUserId,
+            })),
+          )
+        if (insErr) throw insErr
+      }
+
+      return true
+    } catch (err) {
+      console.error('Failed to sync network pets in Supabase:', err)
+      return false
+    }
+  },
+
+  async connectPetToNetwork(
+    networkId: string,
+    petId: string,
+    sharedByUserId: string
+  ): Promise<boolean> {
+    if (!isSupabaseConfigured || !networkId || !petId) return false
+    try {
+      const { error } = await supabase.from('care_network_pets').upsert(
+        {
+          network_id: networkId,
+          pet_id: petId,
+          shared_by: sharedByUserId,
+        },
+        { onConflict: 'network_id,pet_id' },
+      )
+      return !error
+    } catch {
+      return false
+    }
+  },
+
+  // Legacy household methods retained for backward compatibility
   async getHouseholdMembers(userId: string): Promise<HouseholdMember[]> {
     if (!isSupabaseConfigured || !userId) return []
     try {
@@ -801,21 +1760,22 @@ export const supabaseDb = {
         .eq('user_id', userId)
         .order('created_at', { ascending: true })
 
-      if (error) throw error
-      if (!data) return []
+      if (error || !data) return []
 
       return data.map((row) => ({
         id: row.id,
         name: row.name,
         color: row.color || '#44632f',
         isOwner: Boolean(row.is_owner),
-        role: row.role || 'caregiver',
-        email: row.email,
+        role: row.role || 'member',
+        email: row.email || undefined,
         status: row.status || 'active',
-        avatarUrl: row.avatar_url,
+        avatarUrl: row.avatar_url || undefined,
+        ownerId: row.user_id || userId,
+        memberUserId: row.member_user_id || undefined,
+        createdAt: row.created_at || undefined,
       }))
-    } catch (err) {
-      console.error('Failed to load household members from Supabase:', err)
+    } catch {
       return []
     }
   },
@@ -841,29 +1801,27 @@ export const supabaseDb = {
           name: name.trim(),
           color,
           is_owner: isOwner,
-          role: options?.role || (isOwner ? 'owner' : 'caregiver'),
-          email: options?.email || null,
+          role: isOwner ? 'owner' : 'caregiver',
+          email: options?.email ? options.email.trim().toLowerCase() : null,
           status: options?.status || 'active',
           avatar_url: options?.avatarUrl || null,
         })
         .select()
         .single()
 
-      if (error) throw error
-      if (!data) return null
+      if (error || !data) return null
 
       return {
         id: data.id,
         name: data.name,
         color: data.color,
-        isOwner: data.is_owner,
-        role: data.role || 'caregiver',
+        isOwner: Boolean(data.is_owner),
+        role: data.role || 'member',
         email: data.email || undefined,
         status: data.status || 'active',
         avatarUrl: data.avatar_url || undefined,
       }
-    } catch (err) {
-      console.error('Failed to add household member in Supabase:', err)
+    } catch {
       return null
     }
   },

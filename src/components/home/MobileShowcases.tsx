@@ -422,7 +422,7 @@ export default function MobileShowcases() {
               </h2>
 
               <p className="mt-4 max-w-[56ch] text-base leading-relaxed text-foreground/80 dark:text-slate-300 sm:text-lg">
-                Keep every caregiver in sync. Track meals, monitor daily calorie intake, and
+                Keep every member in sync. Track meals, monitor daily calorie intake, and
                 instantly share feeding updates so your pet never accidentally gets fed twice.
               </p>
 
@@ -463,12 +463,12 @@ export default function MobileShowcases() {
                   <ArrowRight className="size-4.5" />
                 </Button>
                 <Button
-                  to="/household"
+                  to="/care-network"
                   variant="ghost"
                   size="lg"
                   className="rounded-full px-4 font-semibold text-brand-accent hover:bg-brand-sage/10"
                 >
-                  <span>Manage Shared Household</span>
+                  <span>Explore Care Network</span>
                 </Button>
               </div>
             </div>

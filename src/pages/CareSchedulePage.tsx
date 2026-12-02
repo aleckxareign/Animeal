@@ -32,6 +32,8 @@ export default function CareSchedulePage() {
     snoozeTask,
     removeTask,
     household,
+    canManageSchedules,
+    canLogCareForPet,
   } = useApp()
   const { addToast } = useToast()
 
@@ -140,7 +142,7 @@ export default function CareSchedulePage() {
               Care Schedule &amp; Reminders
             </h1>
             <p className="text-sm sm:text-base text-muted-foreground mt-1">
-              Plan, assign, snooze, and track feeding, medication, grooming, and veterinary care for your household.
+              Plan, assign, snooze, and track feeding, medication, grooming, and veterinary care across your Care Network.
             </p>
           </div>
 
@@ -156,14 +158,16 @@ export default function CareSchedulePage() {
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setIsAddModalOpen(true)}
-              className="flex items-center gap-2 rounded-2xl bg-brand-sage px-5 py-3 text-sm font-bold text-white shadow-md hover:bg-brand-sage/90 hover:shadow-lg transition transform hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
-            >
-              <Plus className="size-5" />
-              <span>Add Care Task</span>
-            </button>
+            {pets.some((p) => canManageSchedules(p)) && (
+              <button
+                type="button"
+                onClick={() => setIsAddModalOpen(true)}
+                className="flex items-center gap-2 rounded-2xl bg-brand-sage px-5 py-3 text-sm font-bold text-white shadow-md hover:bg-brand-sage/90 hover:shadow-lg transition transform hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
+              >
+                <Plus className="size-5" />
+                <span>Add Care Task</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -394,15 +398,17 @@ export default function CareSchedulePage() {
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(task.id, task.title)}
-                        className="size-7 rounded-lg text-muted-foreground hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center transition cursor-pointer"
-                        title="Delete task"
-                        aria-label={`Delete ${task.title}`}
-                      >
-                        <Trash2 className="size-3.5" />
-                      </button>
+                      {canManageSchedules(associatedPet) && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(task.id, task.title)}
+                          className="size-7 rounded-lg text-muted-foreground hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center transition cursor-pointer"
+                          title="Delete task"
+                          aria-label={`Delete ${task.title}`}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      )}
                     </div>
 
                     {/* Title & Notes */}
@@ -478,42 +484,48 @@ export default function CareSchedulePage() {
                   </div>
 
                   {/* Completion & Snooze Action Buttons */}
-                  <div className="mt-4 pt-3 border-t border-border space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleComplete(task)}
-                      className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer ${
-                        task.completed
-                          ? 'border border-border bg-card text-muted-foreground hover:bg-muted'
-                          : 'bg-brand-sage text-white hover:bg-brand-sage/90 active:scale-[0.99]'
-                      }`}
-                    >
-                      <CheckCircle2 className="size-4" />
-                      <span>{task.completed ? 'Mark as Incomplete' : 'Mark as Completed'}</span>
-                    </button>
+                  {canLogCareForPet(associatedPet) ? (
+                    <div className="mt-4 pt-3 border-t border-border space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleComplete(task)}
+                        className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer ${
+                          task.completed
+                            ? 'border border-border bg-card text-muted-foreground hover:bg-muted'
+                            : 'bg-brand-sage text-white hover:bg-brand-sage/90 active:scale-[0.99]'
+                        }`}
+                      >
+                        <CheckCircle2 className="size-4" />
+                        <span>{task.completed ? 'Mark as Incomplete' : 'Mark as Completed'}</span>
+                      </button>
 
-                    {!task.completed && (
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-muted-foreground font-medium">Snooze:</span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleSnoozeHours(task.id, 1)}
-                            className="rounded-lg border border-border bg-background px-2.5 py-1 font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition cursor-pointer"
-                          >
-                            +1 hour
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSnoozeTomorrow(task.id)}
-                            className="rounded-lg border border-border bg-background px-2.5 py-1 font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition cursor-pointer"
-                          >
-                            Tomorrow 9 AM
-                          </button>
+                      {!task.completed && (
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-muted-foreground font-medium">Snooze:</span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleSnoozeHours(task.id, 1)}
+                              className="rounded-lg border border-border bg-background px-2.5 py-1 font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition cursor-pointer"
+                            >
+                              +1 hour
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSnoozeTomorrow(task.id)}
+                              className="rounded-lg border border-border bg-background px-2.5 py-1 font-semibold text-muted-foreground hover:text-foreground hover:bg-muted transition cursor-pointer"
+                            >
+                              Tomorrow 9 AM
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mt-4 pt-3 border-t border-border text-[11px] font-medium text-muted-foreground">
+                      Viewer Role · Read-only schedule item
+                    </div>
+                  )}
                 </div>
               )
             })}

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { X, Camera, Check, Sparkles, User as UserIcon, Mail, Shield, Save } from 'lucide-react'
+import { X, Camera, User as UserIcon, Mail, Shield, Save } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 
@@ -13,7 +13,7 @@ const PRESET_AVATARS = [
   { label: 'Cat Lover', url: 'https://api.dicebear.com/7.x/adventurer/svg?seed=CatMom' },
   { label: 'Dog Lover', url: 'https://api.dicebear.com/7.x/adventurer/svg?seed=DogDad' },
   { label: 'Vet Hero', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=PinoyVet' },
-  { label: 'Pinoy Caregiver', url: 'https://api.dicebear.com/7.x/adventurer/svg?seed=MariaSantos' },
+  { label: 'Family Member', url: 'https://api.dicebear.com/7.x/adventurer/svg?seed=MariaSantos' },
   { label: 'Mealie Mascot', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=MealieAssistant' },
 ]
 
@@ -219,8 +219,8 @@ export default function ProfileModal({ isOpen, onClose }: ProfileModalProps) {
             <div className="flex items-center gap-2.5">
               <Shield className="size-4 text-brand-accent" />
               <div>
-                <p className="text-xs font-bold text-foreground dark:text-white">Household Role</p>
-                <p className="text-[11px] text-muted-foreground dark:text-muted-foreground">Primary Household Pet Parent</p>
+                <p className="text-xs font-bold text-foreground dark:text-white">Care Network Account</p>
+                <p className="text-[11px] text-muted-foreground dark:text-muted-foreground">Shared Pet Care Member</p>
               </div>
             </div>
             <span className="text-xs font-bold bg-brand-sage/15 text-brand-accent px-2.5 py-1 rounded-full">
