@@ -23,27 +23,50 @@ Accompanied by **Mealie**, a bilingual (English & Taglish) AI pet care assistant
 
 | Module | Core Capabilities |
 |---|---|
-| 🐾 **Pet Profile & RER Calorie Targets** | Scientific calorie estimation using veterinary standard $RER = 70 \times (\text{weight in kg})^{0.75}$ with multipliers for life stages (puppy/kitten, adult, senior), neuter status, and activity levels. |
-| 🍲 **Meal Tracker & Duplicate Prevention** | Log meals with automatic portion calculation, nutrient breakdown (protein, fat, fiber), daily calorie budget progress bars, and one-tap undo to prevent duplicate feedings across family members. |
-| 🥫 **Philippine Pet Food Library** | Curated catalog of locally available brands (Pedigree, Whiskas, Aozi, Royal Canin, Special Cat, Vitality, etc.) with price-per-calorie ($\text{₱}/\text{kcal}$) metrics and AAFCO compliance checks. |
-| 📷 **AI Food Label Scanner** | Hybrid local OCR powered by [Tesseract.js](https://tesseract.projectnaptha.com/) (Google's open-source Tesseract OCR engine) paired with Google Gemini nutrition analysis (with automatic Gemini Vision fallback). Snap or upload a photo of any pet food packaging to automatically extract Guaranteed Analysis, net weight, ingredients, and AAFCO adequacy verdicts. |
-| 💧 **Hydration & Weight Monitoring** | Climate-calibrated daily water intake targets (accounting for moisture-heavy wet food vs. dry kibble) and historical weight progression tracking. |
-| 📅 **Care Schedule & Reminders** | Recurring schedules and browser notifications for vaccinations, deworming, medication, grooming, and vet appointments. |
-| 👨‍👩‍👧‍👦 **Shared Household Coordination** | Multi-user household care. Assign feedings, see who fed the pet last in real-time, and maintain consistent daily routines among family members and pet sitters. |
-| 💬 **Ask Mealie AI** | Conversational pet care assistant with cultural awareness of Filipino households (bilingual Taglish/English support, table food safety warnings e.g., sibuyas, bawang, tsokolate). |
-| 🏥 **Nearest Vet Finder** | Interactive stylized map with real-time GPS proximity, typeahead location search, and OpenStreetMap directory of 24/7 emergency clinics and animal hospitals across the Philippines. |
+| 🐾 **Pet Profile & RER Calorie Targets** | Scientific calorie estimation using veterinary standard $RER = 70 \times (\text{weight in kg})^{0.75}$ with multipliers for life stages (puppy/kitten, adult, senior), neuter status, dietary preferences, custom avatars, and preferred/avoided foods. |
+| 🍲 **Meal Tracker & Duplicate Prevention** | Log meals with automatic portion calculation, nutrient breakdown (protein, fat, fiber), custom SVG daily calorie progress rings, and one-tap undo to prevent duplicate feedings across family members. |
+| 🥫 **Philippine Pet Food Library** | Curated catalog of locally available brands (Pedigree, Whiskas, Aozi, Royal Canin, Special Cat, Vitality, etc.) with price-per-calorie ($\text{₱}/\text{kcal}$) metrics, side-by-side comparison, custom foods, and AAFCO compliance checks. |
+| 📷 **AI Food Label Scanner** | Hybrid pipeline combining local browser OCR via [Tesseract.js](https://tesseract.projectnaptha.com/) + deterministic nutrition regex parsing (`src/utils/ocr-parser.ts`) with server-side Google Gemini text analysis (`/api/ai/analyze-text`) and automatic Gemini Vision fallback (`/api/ai/scan`). Includes a strict readable-label gate (front-of-pack/blur/crop recovery), unit normalization, AAFCO Modified Atwater calorie estimation, and Dry-Matter Basis (DMB) wet/dry scoring. |
+| 💧 **Hydration & Weight Monitoring** | Climate-calibrated daily water intake targets (~50 ml/kg) and historical weight progression tracking with interactive custom SVG trend charts. |
+| 📅 **Care Schedule & Reminders** | Recurring schedules and reminders for vaccinations, deworming, medication, grooming, exercise, and vet appointments. |
+| 👨‍👩‍👧‍👦 **Shared Household Coordination** | Multi-caregiver coordination with role-based member management (`owner`, `admin`, `caregiver`, `sitter`), shareable invite links, and real-time feeding/care logs. |
+| 💬 **Ask Mealie AI (Text + Voice)** | Streaming bilingual (English & Taglish) pet nutrition & care assistant powered by server-side Google Gemini (`/api/ai/chat`) with live voice input (Web Speech API + Gemini audio transcription via `/api/ai/transcribe`), strict toxic-food/PAWS emergency guardrails, and an offline Taglish rule-based fallback engine. |
+| 🏥 **Nearest Vet Finder** | Live interactive [Leaflet](https://leafletjs.com/) map (OpenStreetMap & CARTO tiles) with GPS proximity, Nominatim location search, Haversine distance sorting, and 24/7 Philippine veterinary clinic directory. |
 
 ---
 
 ## Tech Stack
 
-- **Frontend:** [React 19](https://react.dev), [TypeScript](https://www.typescriptlang.org), [Vite](https://vite.dev), [Tailwind CSS 4](https://tailwindcss.com) via `@tailwindcss/vite`
-- **Routing & State:** [React Router 7](https://reactrouter.com), React Context (`AppContext`, `AuthContext`)
-- **Backend API:** [Express 5](https://expressjs.com) with [Helmet](https://helmetjs.github.io/) security headers, strict CORS, and rate limiting (`express-rate-limit`)
-- **Database & Authentication:** [Supabase](https://supabase.com) (PostgreSQL, Row Level Security, Supabase Auth, and Storage Buckets for `pet-avatars` and `food-scans`)
-- **Artificial Intelligence & OCR:** [Tesseract.js](https://tesseract.projectnaptha.com/) (Google's open-source Tesseract OCR engine, Apache-2.0) for zero-cost local label OCR + [Google Gemini API](https://aistudio.google.com) (`@google/genai`) for fast text-based nutritional analysis, conversational intelligence, and Vision fallback
-- **Geocoding & Maps:** [OpenStreetMap Nominatim API](https://nominatim.org) and custom Haversine distance calculations
-- **Icons & Typography:** [Lucide Icons](https://lucide.dev), [Geist Font](https://vercel.com/font)
+### Frontend & UI
+- **Framework & Build:** [React 19](https://react.dev) (`react`, `react-dom`), [TypeScript 6](https://www.typescriptlang.org), [Vite 8](https://vite.dev) (`@vitejs/plugin-react`)
+- **Routing & State:** [React Router 7](https://reactrouter.com) (`react-router-dom`), React Context (`AppContext`, `AuthContext`, `ThemeContext`, `ToastContext`)
+- **Styling & Components:** [Tailwind CSS 4](https://tailwindcss.com) (`@tailwindcss/vite`, `tw-animate-css`), [Base UI](https://base-ui.com/) (`@base-ui/react`), [shadcn/ui](https://ui.shadcn.com/) (`shadcn`, `class-variance-authority`, `cn`)
+- **Icons, Typography & Visualizations:** [Lucide React](https://lucide.dev) (`lucide-react`), [React Icons](https://react-icons.github.io/react-icons/) (`react-icons`), [Geist Variable Font](https://vercel.com/font) (`@fontsource-variable/geist`), and custom responsive SVG charts/gauges (calorie rings, hydration bars, weight history graphs)
+- **Maps & Geolocation:** [Leaflet](https://leafletjs.com/) (`leaflet`) with OpenStreetMap / CARTO tiles, [OpenStreetMap Nominatim](https://nominatim.org) geocoding, and custom Haversine distance calculation
+
+### Backend & Deployment Architecture
+- **Production (Vercel):** Static SPA build (`dist/`) paired with **Vercel Serverless Functions** in `api/ai/` (`chat.js`, `scan.js`, `analyze-text.js`, `transcribe.js`) routed cleanly via `vercel.json` (`/((?!api/).*)` SPA rewrite)
+- **Local / Self-Hosted Server:** [Express 5](https://expressjs.com) (`server/index.js`) with [Helmet](https://helmetjs.github.io/) security headers, strict CORS (`cors`), rate limiting (`express-rate-limit`), environment loading (`dotenv`), and local JSON persistence (`server/data/db.json`)
+- **Shared AI Proxy Layer:** `server/gemini-proxy.js` powers both the Express server and the Vercel Serverless Functions with zero duplication
+
+### Database, Auth, Storage & Invites
+- **Database & RLS:** [Supabase](https://supabase.com) (`@supabase/supabase-js`) PostgreSQL with Row Level Security (`supabase/schema.sql`, `supabase/seed.sql`)
+- **Authentication:** Supabase Auth (email/password sign-up, sign-in, and built-in email confirmation / password recovery flows) + **Google Sign-In** via Google Identity Services (`VITE_GOOGLE_CLIENT_ID`) with automatic fallback to Supabase Google OAuth
+- **Object Storage:** Supabase Storage buckets — `pet-avatars` (public) and `food-scans` (private bucket accessed via short-lived signed URLs)
+- **Household Invites:** In-app role-based caregiver invitations and shareable invite links persisted in app/Supabase state (no external SMTP/email service required; auth emails are handled natively by Supabase Auth)
+
+### Artificial Intelligence & OCR
+- **Server-Side Generative AI:** [Google Gemini API](https://aistudio.google.com) via `@google/genai` running strictly server-side (`GEMINI_API_KEY` is never exposed to the browser) with a fast failover cascade (`gemini-3.8-flash` → `gemini-flash-lite-latest` → `gemini-3.5-flash-lite`, `retryOptions: { attempts: 1 }`), powering:
+  - SSE streaming chat (`/api/ai/chat`)
+  - Text-only nutrition label analysis (`/api/ai/analyze-text`)
+  - Multimodal Vision OCR fallback (`/api/ai/scan`, `MEDIA_RESOLUTION_HIGH`)
+  - Voice-to-text transcription (`/api/ai/transcribe`)
+- **Client-Side Local OCR:** [Tesseract.js 7](https://tesseract.projectnaptha.com/) (`tesseract.js`, Apache-2.0) running in a browser WebWorker (`src/services/ocr.ts`) paired with a deterministic bilingual nutrition parser (`src/utils/ocr-parser.ts`)
+
+### Developer Tooling & Testing
+- **Dev Orchestration:** `concurrently` (`npm run dev:all` / `npm run all` running `node --watch server/index.js` + `vite`)
+- **Linting & Type Checking:** [ESLint 10](https://eslint.org) (`@eslint/js`, `typescript-eslint`, `eslint-plugin-react-hooks`, `eslint-plugin-react-refresh`, `globals`) and TypeScript (`tsc -b`)
+- **Test Suites:** Standalone TypeScript verification scripts executed via `tsx` (`tests/test-mealie-ai.ts`, `tests/test-mealie-assistant.ts`, `tests/test-food-scanner.ts`)
 
 ---
 
@@ -85,10 +108,14 @@ Open `.env` and fill in your keys:
 VITE_SUPABASE_URL=https://your-project-id.supabase.co
 VITE_SUPABASE_ANON_KEY=your_supabase_anon_key_here
 
-# 2. Gemini AI Configuration (Server-side key)
+# 2. Gemini AI Configuration (Server-only key — NEVER prefix with VITE_)
 GEMINI_API_KEY=your_gemini_api_key_here
 
-# 3. Backend Server Port (Default: 3001)
+# 3. Google Identity Services (Optional — falls back to Supabase Google OAuth if omitted)
+VITE_GOOGLE_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com
+
+# 4. Backend Server Settings (Local Development)
+NODE_ENV=development
 PORT=3001
 ```
 
@@ -196,8 +223,9 @@ Animeal/
 ## Security & Architecture Highlights
 
 - **Row Level Security (RLS):** Strict PostgreSQL policies ensure users can only read and write their own pet data, care schedules, and meal logs.
-- **API Key Protection:** Gemini API calls are proxied through the Express backend to ensure private API keys are never exposed in client-side bundles.
-- **Graceful Degradation:** Built-in offline fallback models and local caching allow the application to remain functional even under intermittent network connectivity.
+- **Strict Server-Side API Key Protection:** All Gemini AI calls (`chat`, `scan`, `analyze-text`, `transcribe`) execute exclusively on the server via `server/gemini-proxy.js` (Express locally, Vercel Serverless Functions in production) using `GEMINI_API_KEY` — no Gemini API key is ever bundled into client-side JavaScript.
+- **Private Scan Storage:** Uploaded food label images are stored in Supabase's private `food-scans` bucket and accessed through time-limited signed URLs.
+- **Graceful Degradation:** Built-in offline Taglish rule-based guidance (`mealie-assistant.ts`), local browser OCR (`tesseract.js`), and local state persistence keep core flows usable even without cloud connectivity.
 - **Space & Memory Optimization:** Clean database normalization with `NUMERIC` constraints, check enums, and cascading deletes prevent database bloat.
 
 ---
@@ -219,9 +247,9 @@ Animeal and Mealie AI provide evidence-grounded nutritional metrics and daily we
 ## Credits & Open-Source Acknowledgments
 
 - **[Tesseract.js](https://tesseract.projectnaptha.com/) & [Tesseract OCR](https://github.com/tesseract-ocr/tesseract):** Free, open-source client-side Optical Character Recognition (originally developed at HP, maintained by Google, licensed under the Apache License 2.0), used to scan pet food nutrition labels locally in the browser prior to AI nutritional analysis.
-- **[Google Gemini API](https://aistudio.google.com):** Fast text-based nutritional analysis, Taglish pet care guidance (Ask Mealie), and multimodal Vision fallback.
+- **[Google Gemini API](https://aistudio.google.com):** Server-side text nutritional analysis, Taglish pet care guidance (Ask Mealie), voice transcription, and multimodal Vision fallback.
 - **[Supabase](https://supabase.com):** PostgreSQL database, Authentication, Row Level Security, and object storage.
-- **[OpenStreetMap Nominatim](https://nominatim.org):** Geocoding and nearby veterinary clinic search.
+- **[Leaflet](https://leafletjs.com/), [OpenStreetMap](https://www.openstreetmap.org/), & [CARTO](https://carto.com/):** Interactive veterinary clinic map tiles and Nominatim geocoding.
 
 ---
 
